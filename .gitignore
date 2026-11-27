@@ -46,3 +46,5 @@ Thumbs.db
 htmlcov/
 coverage/
 PRE_PHASE_7_GITHUB_CHECKPOINT_REPORT.md
+# Local forensic benchmark datasets and generated outputs
+FORENSIQ_BENCHMARK/

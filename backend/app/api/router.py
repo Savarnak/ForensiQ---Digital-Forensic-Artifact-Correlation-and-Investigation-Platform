@@ -1,5 +1,5 @@
 from fastapi import APIRouter
-from app.api import health, cases, evidence, goals, investigations, leads, orchestrator, timeline, analysis, auth
+from app.api import health, cases, evidence, goals, investigations, leads, orchestrator, timeline, analysis, auth, anomalies
 
 api_router = APIRouter()
 
@@ -16,3 +16,4 @@ api_router.include_router(leads.router)
 api_router.include_router(orchestrator.router)
 api_router.include_router(timeline.router)
 api_router.include_router(analysis.router)
+api_router.include_router(anomalies.router)

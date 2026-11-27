@@ -178,7 +178,7 @@ export default function CaseDashboard({ cases, activeCase, onSelectCase, onCaseC
             <div className="flex items-center gap-3">
               <span className="bg-cyan-950 text-cyan-400 border border-cyan-800/60 font-mono text-xs font-bold px-3 py-1 rounded-md tracking-wider flex items-center gap-1.5">
                 <Shield className="w-3.5 h-3.5 text-cyan-400" />
-                ARGUS COMMAND CENTER
+                FORENSIQ COMMAND CENTER
               </span>
               <span className="text-xs font-mono text-slate-400">
                 Agentic Investigation Backbone
@@ -376,7 +376,7 @@ export default function CaseDashboard({ cases, activeCase, onSelectCase, onCaseC
         <div className="flex items-center justify-between border-b border-slate-800 pb-3">
           <h3 className="font-bold text-slate-200 flex items-center gap-2">
             <Activity className="w-4 h-4 text-cyan-400" />
-            ARGUS Intelligence Fusion Pipeline Workflow
+            ForensiQ Intelligence Fusion Pipeline Workflow
           </h3>
           <span className="text-[11px] text-slate-500">Autonomous LangGraph Orchestration</span>
         </div>
@@ -523,7 +523,7 @@ export default function CaseDashboard({ cases, activeCase, onSelectCase, onCaseC
               </span>
             </div>
             <p className="text-xs text-slate-300 font-sans leading-relaxed">
-              ARGUS generates findings, correlates cross-evidence relationships, and produces candidate investigative leads with transparent reasoning factors. Final investigative decisions remain with the authorized human investigator.
+              ForensiQ generates findings, correlates cross-evidence relationships, and produces candidate investigative leads with transparent reasoning factors. Final investigative decisions remain with the authorized human investigator.
             </p>
           </div>
 

@@ -57,11 +57,13 @@ class CaseService:
         if user:
             role = user.role.value if hasattr(user.role, "value") else str(user.role)
             if role != "ADMIN":
-                # Filter to cases assigned to or created by user, or unassigned legacy cases
+                # Filter to cases assigned to or created by user, unassigned legacy cases,
+                # or official benchmark cases accessible to all authenticated investigators
                 stmt = select(Case).filter(
                     (Case.assigned_investigator_id == user.id) |
                     (Case.created_by_id == user.id) |
-                    ((Case.assigned_investigator_id == None) & (Case.created_by_id == None))
+                    ((Case.assigned_investigator_id == None) & (Case.created_by_id == None)) |
+                    (Case.case_number == "CASE-2026-UBUNTU-BENCHMARK-003")
                 ).order_by(Case.created_at.desc())
 
         result = await db.execute(stmt)
@@ -111,7 +113,7 @@ class CaseService:
 
         case_num = "CASE-2026-CYGNUS"
         title = "Operation Cygnus - Online Safety & Evidence Correlation Drill"
-        desc = "Synthetic, benign investigation dataset simulating coordinated account handle communications, device geotags, call records, and event timelines for ARGUS architecture demonstration."
+        desc = "Synthetic, benign investigation dataset simulating coordinated account handle communications, device geotags, call records, and event timelines for ForensiQ architecture demonstration."
         goal_text = "Identify relevant relationships between accounts, devices, locations and events and highlight evidence requiring investigator review."
 
         if os.path.exists(case_info_path):

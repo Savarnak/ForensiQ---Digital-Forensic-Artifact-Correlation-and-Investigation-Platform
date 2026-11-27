@@ -106,7 +106,7 @@ export default function EvidenceIngestion({ activeCase, evidenceList, onEvidence
             ) : (
               <>
                 <Sparkles className="w-4 h-4" />
-                <span>Run ARGUS Orchestrator</span>
+                <span>Run ForensiQ Orchestrator</span>
               </>
             )}
           </button>

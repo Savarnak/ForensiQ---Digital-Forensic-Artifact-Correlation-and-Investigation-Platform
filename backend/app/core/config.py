@@ -1,10 +1,14 @@
 from pydantic_settings import BaseSettings
 from pydantic import Field
 from typing import Optional
+from pathlib import Path
 import os
 
+# Project root directory calculation (independent of backend cwd or launch directory)
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+
 class Settings(BaseSettings):
-    PROJECT_NAME: str = "ARGUS — Agentic Investigation Backbone"
+    PROJECT_NAME: str = "ForensiQ — Digital Forensic Artifact Correlation and Investigation Platform"
     API_V1_STR: str = "/api/v1"
     ENV: str = "development"
     DEBUG: bool = False  # Secure by default
@@ -45,9 +49,9 @@ class Settings(BaseSettings):
     QDRANT_PORT: int = 6333
     QDRANT_API_KEY: Optional[str] = None
     
-    # Storage Paths
-    EVIDENCE_STORAGE_PATH: str = "./data/evidence"
-    SYNTHETIC_DATA_PATH: str = "./data/synthetic"
+    # Storage Paths (anchored to canonical project root)
+    EVIDENCE_STORAGE_PATH: str = str(PROJECT_ROOT / "data" / "evidence")
+    SYNTHETIC_DATA_PATH: str = str(PROJECT_ROOT / "data" / "synthetic")
 
     # Authentication & JWT Settings
     JWT_SECRET_KEY: str = Field(default="forensiq-default-dev-secret-do-not-use-in-production-change-me", description="JWT HMAC secret key")
@@ -66,6 +70,7 @@ class Settings(BaseSettings):
             return self.DATABASE_URL
         if os.getenv("USE_POSTGRES", "false").lower() in ("true", "1", "yes"):
             return f"postgresql+asyncpg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
-        return f"sqlite+aiosqlite:///./argus_local.db"
+        db_path = (PROJECT_ROOT / "argus_local.db").resolve()
+        return f"sqlite+aiosqlite:///{db_path.as_posix()}"
 
 settings = Settings()

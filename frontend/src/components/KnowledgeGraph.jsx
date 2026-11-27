@@ -8,7 +8,7 @@ export default function KnowledgeGraph({ graphData }) {
     return (
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-slate-500 text-xs">
         <Network className="w-8 h-8 text-slate-700 mx-auto mb-2" />
-        Knowledge graph empty. Run the ARGUS Orchestrator to generate cross-evidence entity resolution graph.
+        Knowledge graph empty. Run the ForensiQ Orchestrator to generate cross-evidence entity resolution graph.
       </div>
     );
   }

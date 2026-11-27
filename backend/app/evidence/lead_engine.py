@@ -122,7 +122,7 @@ class LeadEngine:
             supporting_findings=[{"tool_name": f.get("tool_name"), "evidence_id": f.get("evidence_id")} for f in findings[:5]],
             reasoning_factors=factors1 if factors1 else ["Cross-source correlation across uploaded case artifacts"],
             recommended_next_action=[
-                "Review knowledge graph relationships and timeline events in ARGUS Dashboard",
+                "Review knowledge graph relationships and timeline events in ForensiQ Dashboard",
                 "Conduct follow-up deep extraction on secondary digital evidence",
                 "Verify cell tower CDR records against device GPS logs"
             ],

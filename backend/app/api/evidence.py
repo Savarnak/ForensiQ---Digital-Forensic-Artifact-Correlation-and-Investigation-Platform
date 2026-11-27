@@ -9,6 +9,7 @@ from app.schemas.evidence import EvidenceResponse
 from app.services.evidence_service import EvidenceService
 from app.services.authorization_service import AuthorizationService
 from app.core.rate_limiter import check_rate_limit
+from app.core.logging import logger
 
 router = APIRouter(tags=["Evidence Ingestion"])
 
@@ -39,9 +40,18 @@ async def list_case_evidence(
     db: AsyncSession = Depends(get_db)
 ):
     """Lists evidence files for an authorized case."""
+    logger.info(f"[Evidence API] Retrieving evidence artifacts for case {case_id} (Requested by: {getattr(current_user, 'username', 'anonymous')})")
     if current_user:
         await AuthorizationService.get_authorized_case(db=db, case_id=case_id, user=current_user)
-    return await EvidenceService.get_evidence_by_case(db, case_id)
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required to view evidence files.",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
+    evidence_items = await EvidenceService.get_evidence_by_case(db, case_id)
+    logger.info(f"[Evidence API] Successfully returned {len(evidence_items)} evidence records for case {case_id}")
+    return evidence_items
 
 @router.get("/evidence/{evidence_id}/verify", response_model=Dict[str, Any])
 async def verify_evidence_integrity(

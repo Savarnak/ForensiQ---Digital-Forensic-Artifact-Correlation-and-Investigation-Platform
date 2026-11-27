@@ -22,7 +22,8 @@ class Neo4jClient:
         try:
             self.driver = AsyncGraphDatabase.driver(
                 settings.NEO4J_URI,
-                auth=(settings.NEO4J_USER, settings.NEO4J_PASSWORD)
+                auth=(settings.NEO4J_USER, settings.NEO4J_PASSWORD),
+                connection_timeout=2.0
             )
             await self.driver.verify_connectivity()
             self.connected = True

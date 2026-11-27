@@ -348,7 +348,7 @@ class GapContradictionEngine:
         synthetic_case_dir: Optional[str] = None
     ) -> Dict[str, Any]:
         """Runs complete Evidence Gap and Contradiction analysis on case findings."""
-        logger.info(f"Running ARGUS Gap and Contradiction Engine for Case ID: {case_id}...")
+        logger.info(f"Running ForensiQ Gap and Contradiction Engine for Case ID: {case_id}...")
 
         gaps = cls.detect_evidence_gaps(evidence_items, raw_findings, synthetic_case_dir)
         contradictions = cls.detect_contradictions(evidence_items, raw_findings, synthetic_case_dir)

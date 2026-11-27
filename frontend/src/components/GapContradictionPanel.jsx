@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { AlertCircle, AlertTriangle, HelpCircle, FileSearch, RefreshCw } from 'lucide-react';
 import { fetchGapsAndContradictions } from '../services/api';
+import ForensicAnomalyPanel from './ForensicAnomalyPanel';
 
 export default function GapContradictionPanel({ activeCase, orchestratorResults }) {
   const [analysisData, setAnalysisData] = useState(null);
@@ -120,6 +121,9 @@ export default function GapContradictionPanel({ activeCase, orchestratorResults 
           </div>
         </div>
       )}
+
+      {/* Section 3: Explainable Forensic Anomaly Detection Engine */}
+      <ForensicAnomalyPanel activeCase={activeCase} />
     </div>
   );
 }

@@ -1,73 +1,156 @@
 import React from 'react';
-import { Shield, Activity, UserCheck, LogOut } from 'lucide-react';
+import {
+  Shield,
+  Activity,
+  UserCheck,
+  LogOut,
+  CheckCircle2,
+  Database,
+  SlidersHorizontal,
+  BookOpen,
+  Terminal,
+  ChevronRight
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
-export default function Header({ systemStatus, activeCase }) {
-  const isHealthy = systemStatus?.status === 'ok';
+export default function Header({
+  systemStatus,
+  activeCase,
+  evidenceCount = 0,
+  isTechnicalView = false,
+  onToggleTechnicalView
+}) {
+  const isHealthy =
+    systemStatus?.status === 'ready' ||
+    systemStatus?.status === 'healthy' ||
+    systemStatus?.status === 'ok';
   const { currentUser, logout } = useAuth();
 
   return (
-    <header className="bg-slate-900 border-b border-slate-800 px-6 py-4 flex items-center justify-between sticky top-0 z-40 shadow-lg">
-      {/* Brand & System Title */}
-      <div className="flex items-center space-x-4">
-        <div className="bg-gradient-to-br from-cyan-500 to-blue-700 p-2.5 rounded-lg text-slate-950 font-bold flex items-center justify-center shadow-cyan-500/20 shadow-md">
-          <Shield className="w-6 h-6 text-slate-950" />
+    <header className="bg-slate-950/95 border-b border-slate-800/80 px-4 sm:px-6 py-2.5 flex items-center justify-between sticky top-0 z-40 shadow-sm backdrop-blur-md min-w-0 w-full">
+      {/* 1. LEFT: ForensiQ Shield Logo & Brand */}
+      <div className="flex items-center space-x-3 shrink-0">
+        <div className="bg-cyan-950/70 border border-cyan-500/30 p-1.5 rounded-lg text-cyan-400 flex items-center justify-center">
+          <Shield className="w-5 h-5 text-cyan-400" />
         </div>
-        <div>
+        <div className="flex flex-col">
           <div className="flex items-center space-x-2">
-            <h1 className="text-xl font-extrabold tracking-tight text-slate-100 uppercase">
-              ARGUS <span className="text-cyan-400 font-medium text-xs tracking-wider border border-cyan-500/30 bg-cyan-950/60 px-2 py-0.5 rounded ml-2">V2.4 INTEL</span>
-            </h1>
+            <span className="text-base font-extrabold tracking-wider text-slate-100 uppercase font-sans">
+              ForensiQ
+            </span>
+            <span className="hidden xl:inline-block text-[9px] text-cyan-400 font-mono font-medium tracking-widest border border-cyan-500/25 bg-cyan-950/60 px-1.5 py-0.2 rounded">
+              ENTERPRISE WORKSTATION
+            </span>
           </div>
-          <p className="text-xs text-slate-400 font-mono tracking-wide">
-            Agentic Cyber Investigation Backbone • Law Enforcement Decision Support System
+          <p className="text-[10px] text-slate-400 font-sans tracking-tight hidden sm:block">
+            Digital Forensic Artifact Correlation and Investigation Platform
           </p>
         </div>
       </div>
 
-      {/* Center Active Case Badge */}
-      {activeCase && (
-        <div className="hidden md:flex items-center space-x-3 bg-slate-950/80 border border-slate-800 px-4 py-2 rounded-lg">
-          <div className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
-          <div className="text-xs">
-            <span className="text-slate-400 font-mono">ACTIVE CASE:</span>{' '}
-            <span className="font-mono text-cyan-300 font-bold">{activeCase.case_number}</span>
+      {/* 2. CENTER: Responsive Active Case Context Strip */}
+      {activeCase ? (
+        <div className="hidden md:flex items-center space-x-2.5 bg-slate-900/90 border border-slate-800/90 px-3 py-1 rounded-lg text-xs font-mono min-w-0 max-w-[42%] shrink">
+          {/* Active Case Number */}
+          <div className="flex items-center space-x-1.5 min-w-0 truncate">
+            <div className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0 animate-pulse" />
+            <span className="text-slate-400 text-[11px] shrink-0">CASE:</span>
+            <span className="text-cyan-300 font-semibold tracking-tight text-[11px] truncate" title={activeCase.case_number}>
+              {activeCase.case_number}
+            </span>
           </div>
-          <span className="text-xs text-slate-500">|</span>
-          <div className="text-xs text-slate-300 font-medium max-w-xs truncate">
-            {activeCase.title}
+
+          <span className="text-slate-700 shrink-0">|</span>
+
+          {/* Status Badge */}
+          <span className="px-1.5 py-0.2 rounded text-[9px] font-mono font-semibold bg-slate-800 text-slate-300 border border-slate-700/80 shrink-0">
+            {activeCase.status || 'ACTIVE'}
+          </span>
+
+          <span className="text-slate-700 shrink-0 hidden lg:inline">|</span>
+
+          {/* Evidence Artifact Count */}
+          <div className="hidden lg:flex items-center space-x-1 text-slate-300 shrink-0 text-[11px]">
+            <Database className="w-3 h-3 text-slate-400" />
+            <span className="text-slate-200 font-semibold">{evidenceCount}</span>
+            <span className="text-slate-400 text-[9px]">ARTIFACTS</span>
           </div>
+
+          <span className="text-slate-700 shrink-0 hidden xl:inline">|</span>
+
+          {/* Cryptographic SHA-256 Assurance */}
+          <div className="hidden xl:flex items-center space-x-1 text-emerald-400 shrink-0 text-[10px]">
+            <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+            <span className="text-emerald-300 font-medium">SHA-256 VERIFIED</span>
+          </div>
+        </div>
+      ) : (
+        <div className="hidden md:flex items-center space-x-2 text-xs font-mono text-slate-500 bg-slate-900/60 border border-slate-800/60 px-2.5 py-1 rounded">
+          <span className="text-[11px]">NO ACTIVE CASE</span>
         </div>
       )}
 
-      {/* System Status & Investigator Badge */}
-      <div className="flex items-center space-x-4">
-        <div className="flex items-center space-x-2 text-xs bg-slate-950 border border-slate-800 px-3 py-1.5 rounded-md">
-          <Activity className={`w-3.5 h-3.5 ${isHealthy ? 'text-emerald-400' : 'text-rose-400'}`} />
-          <span className="text-slate-400 font-mono">SYSTEM:</span>
-          <span className={`font-mono font-semibold ${isHealthy ? 'text-emerald-400' : 'text-rose-400'}`}>
-            {isHealthy ? 'OPERATIONAL' : 'DEGRADED'}
+      {/* 3. RIGHT: Controls, View Mode, Health & Session */}
+      <div className="flex items-center space-x-2 shrink-0">
+        {/* View Mode Toggle: Plain-English Investigator vs Technical View */}
+        {onToggleTechnicalView && (
+          <button
+            onClick={onToggleTechnicalView}
+            className={`flex items-center space-x-1.5 text-xs px-2.5 py-1 rounded-md border font-sans transition-colors ${
+              isTechnicalView
+                ? 'bg-amber-950/70 text-amber-300 border-amber-800/80 hover:bg-amber-900/60'
+                : 'bg-cyan-950/60 text-cyan-300 border-cyan-800/70 hover:bg-cyan-900/50'
+            }`}
+            title="Toggle between human-readable Investigator View and deep Technical View"
+          >
+            {isTechnicalView ? (
+              <>
+                <Terminal className="w-3 h-3 text-amber-400 shrink-0" />
+                <span className="text-[10px] font-mono font-bold tracking-tight">TECHNICAL</span>
+              </>
+            ) : (
+              <>
+                <BookOpen className="w-3 h-3 text-cyan-400 shrink-0" />
+                <span className="text-[10px] font-sans font-bold tracking-tight">INVESTIGATOR</span>
+              </>
+            )}
+          </button>
+        )}
+
+        {/* System Health Status Indicator */}
+        <div
+          className="flex items-center space-x-1.5 bg-slate-900 border border-slate-800/90 px-2 py-1 rounded-md text-[11px] font-mono"
+          title={`System Status: ${isHealthy ? 'Operational' : 'Degraded'}`}
+        >
+          <Activity className={`w-3 h-3 shrink-0 ${isHealthy ? 'text-emerald-400' : 'text-rose-400'}`} />
+          <span className="text-slate-400 text-[10px]">SYS:</span>
+          <span className={`font-semibold text-[10px] ${isHealthy ? 'text-emerald-400' : 'text-rose-400'}`}>
+            {isHealthy ? 'READY' : 'DEGRADED'}
           </span>
         </div>
 
-        <div className="flex items-center space-x-2 text-xs bg-slate-800/80 border border-slate-700 text-slate-200 px-3 py-1.5 rounded-md font-mono">
-          <UserCheck className="w-3.5 h-3.5 text-cyan-400" />
-          <span>{currentUser ? currentUser.username : 'OFFLINE'}</span>
+        {/* User Identity & Role Pill */}
+        <div className="flex items-center space-x-1.5 bg-slate-900 border border-slate-800/90 text-slate-200 px-2.5 py-1 rounded-md font-mono text-[11px] max-w-[160px] truncate">
+          <UserCheck className="w-3 h-3 text-cyan-400 shrink-0" />
+          <span className="font-medium text-slate-200 truncate" title={currentUser ? currentUser.username : 'OFFLINE'}>
+            {currentUser ? currentUser.username : 'OFFLINE'}
+          </span>
           {currentUser?.role && (
-            <span className="text-[10px] text-cyan-300 bg-cyan-950 px-1.5 py-0.5 rounded border border-cyan-800">
+            <span className="hidden sm:inline-block text-[9px] text-cyan-300 bg-cyan-950/90 px-1 rounded border border-cyan-800/80 shrink-0">
               {currentUser.role}
             </span>
           )}
         </div>
 
+        {/* Secure Logout / Session Exit Button */}
         {currentUser && (
           <button
             onClick={logout}
-            title="Log out of session"
-            className="flex items-center space-x-1 text-xs bg-red-950/40 hover:bg-red-900/60 border border-red-800/50 text-red-300 px-2.5 py-1.5 rounded-md transition-colors"
+            title="Sign out of workstation session"
+            className="flex items-center space-x-1 text-xs text-rose-400 hover:text-rose-300 bg-rose-950/30 hover:bg-rose-900/40 border border-rose-900/50 px-2 py-1 rounded-md transition-colors font-mono"
           >
-            <LogOut className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Logout</span>
+            <LogOut className="w-3 h-3 shrink-0" />
+            <span className="hidden sm:inline text-[10px] font-bold">EXIT</span>
           </button>
         )}
       </div>

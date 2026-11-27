@@ -72,7 +72,7 @@ async def get_case_gaps_and_contradictions(
         synthetic_dir = None
 
     # 5. Execute Gap & Contradiction Analysis
-    logger.info(f"Executing ARGUS Evidence Gap & Contradiction Engine for Case {case_obj.case_number}...")
+    logger.info(f"Executing ForensiQ Evidence Gap & Contradiction Engine for Case {case_obj.case_number}...")
     analysis_result = GapContradictionEngine.analyze_case(
         case_id=case_id,
         evidence_items=ev_list,

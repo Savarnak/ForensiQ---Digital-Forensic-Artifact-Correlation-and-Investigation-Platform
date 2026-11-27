@@ -34,7 +34,7 @@ export default function InvestigationGoal({ activeCase, onRunOrchestrator, isOrc
             3. Investigation Goal & Orchestration Trigger
           </h2>
           <p className="text-xs text-slate-400 mt-1">
-            Formulate the goal-driven objective for the ARGUS LangGraph multi-agent orchestration brain.
+            Formulate the goal-driven objective for the ForensiQ LangGraph multi-agent orchestration brain.
           </p>
         </div>
 
@@ -44,7 +44,7 @@ export default function InvestigationGoal({ activeCase, onRunOrchestrator, isOrc
           className="flex items-center space-x-2 text-xs font-extrabold bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 px-5 py-2.5 rounded-lg shadow-lg shadow-cyan-500/20 transition disabled:opacity-50"
         >
           <Play className={`w-4 h-4 text-slate-950 ${isOrchestrating ? 'animate-spin' : ''}`} />
-          <span>{isOrchestrating ? 'RUNNING ARGUS BRAIN...' : 'RUN ARGUS INVESTIGATION'}</span>
+          <span>{isOrchestrating ? 'RUNNING FORENSIQ BRAIN...' : 'RUN FORENSIQ INVESTIGATION'}</span>
         </button>
       </div>
 

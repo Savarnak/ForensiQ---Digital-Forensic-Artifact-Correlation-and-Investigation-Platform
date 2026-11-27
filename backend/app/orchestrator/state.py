@@ -35,6 +35,7 @@ class CaseState(BaseModel):
     evidence_contradictions: List[Dict[str, Any]] = Field(default_factory=list)
     proposed_leads: List[Dict[str, Any]] = Field(default_factory=list)
     execution_logs: List[str] = Field(default_factory=list)
+    agent_telemetry: List[Dict[str, Any]] = Field(default_factory=list)
     audit_events: List[Dict[str, Any]] = Field(default_factory=list)
     iteration_count: int = 0
     max_iterations: int = 2

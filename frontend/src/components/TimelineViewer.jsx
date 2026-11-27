@@ -6,7 +6,7 @@ export default function TimelineViewer({ timelineEvents }) {
     return (
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-slate-500 text-xs">
         <Clock className="w-8 h-8 text-slate-700 mx-auto mb-2" />
-        No timeline events reconstructed yet. Execute the ARGUS Orchestrator to generate chronological event swimlanes.
+        No timeline events reconstructed yet. Execute the ForensiQ Orchestrator to generate chronological event swimlanes.
       </div>
     );
   }

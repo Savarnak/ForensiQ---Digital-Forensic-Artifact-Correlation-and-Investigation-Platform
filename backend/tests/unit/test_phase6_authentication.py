@@ -1,4 +1,4 @@
-import pytest
+﻿import pytest
 import uuid
 from datetime import timedelta
 from httpx import AsyncClient, ASGITransport
@@ -190,3 +190,77 @@ async def test_password_policy_enforcement():
     assert PasswordSecurity.validate_password_strength("NoSpecialChar123") is not None
     # Valid
     assert PasswordSecurity.validate_password_strength("ValidP@ssw0rd2026") is None
+
+@pytest.mark.asyncio
+async def test_get_current_user_with_settings_and_production_enforcement():
+    """
+    Directly tests get_current_user dependency:
+    1. Verifies get_current_user references the configured settings object.
+    2. Verifies that X-Test-User-Id is accepted in development / non-production environments.
+    3. Verifies that X-Test-User-Id is STRICTLY REJECTED with 401 in production environment.
+    4. Verifies that valid JWT authentication succeeds in both development and production.
+    """
+    from fastapi import Request, HTTPException
+    from app.core.auth import get_current_user
+    from app.core.config import settings
+    from app.core.database import AsyncSessionLocal
+    from app.models.user import User, UserRole
+
+    await init_db()
+
+    # Create a test user directly in DB
+    unique_suffix = str(uuid.uuid4())[:8]
+    test_user_id = f"usr_{unique_suffix}"
+    test_username = f"user_{unique_suffix}"
+
+    async with AsyncSessionLocal() as session:
+        user = User(
+            id=test_user_id,
+            username=test_username,
+            email=f"{test_username}@forensiq.internal",
+            hashed_password=PasswordSecurity.hash_password("Pass1234!"),
+            role=UserRole.ANALYST,
+            is_active=True
+        )
+        session.add(user)
+        await session.commit()
+
+        # Helper mock request creator
+        def build_mock_request(headers=None, cookies=None):
+            scope = {
+                "type": "http",
+                "headers": [(k.lower().encode("latin-1"), v.encode("latin-1")) for k, v in (headers or {}).items()],
+                "cookies": cookies or {}
+            }
+            return Request(scope)
+
+        # 1. Non-production with X-Test-User-Id header -> Should succeed
+        original_env = settings.ENV
+        try:
+            settings.ENV = "development"
+            req = build_mock_request(headers={"X-Test-User-Id": test_user_id})
+            resolved_user = await get_current_user(request=req, token=None, db=session)
+            assert resolved_user.id == test_user_id
+            assert resolved_user.username == test_username
+
+            # 2. Production environment with X-Test-User-Id header -> MUST RAISE 401
+            settings.ENV = "production"
+            req_prod = build_mock_request(headers={"X-Test-User-Id": test_user_id})
+            with pytest.raises(HTTPException) as exc_info:
+                await get_current_user(request=req_prod, token=None, db=session)
+            assert exc_info.value.status_code == 401
+            assert "Authentication required" in exc_info.value.detail
+
+            # 3. Production environment with valid JWT token -> Should succeed
+            token = JWTService.create_access_token(user_id=test_user_id, role=UserRole.ANALYST.value)
+            req_jwt = build_mock_request()
+            resolved_jwt_user = await get_current_user(request=req_jwt, token=token, db=session)
+            assert resolved_jwt_user.id == test_user_id
+
+            # 4. Production environment with no token and no header -> MUST RAISE 401
+            with pytest.raises(HTTPException) as exc_info_empty:
+                await get_current_user(request=build_mock_request(), token=None, db=session)
+            assert exc_info_empty.value.status_code == 401
+
+        finally:
+            settings.ENV = original_env

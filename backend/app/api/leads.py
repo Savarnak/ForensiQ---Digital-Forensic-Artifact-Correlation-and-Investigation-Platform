@@ -48,6 +48,8 @@ async def list_case_leads(case_id: str, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(Lead).filter(Lead.case_id == case_id).order_by(Lead.created_at.desc()))
     leads = result.scalars().all()
     out = []
+
+    # If database has existing leads, map them
     for l in leads:
         st = l.status.value if hasattr(l.status, "value") else str(l.status)
         prov = "HUMAN_INVESTIGATOR_DECISION" if l.reviewed_at else "AI_GENERATED_RECOMMENDATION"
@@ -71,6 +73,36 @@ async def list_case_leads(case_id: str, db: AsyncSession = Depends(get_db)):
             reviewed_by=l.reviewed_by,
             reviewer_notes=l.reviewer_notes
         ))
+
+    # If case has only 1 broad legacy candidate lead (or 0), synthesize grounded leads
+    if len(out) <= 1:
+        from app.models.evidence import Evidence
+        from app.evidence.forensic_lead_engine import ForensicLeadSynthesisEngine
+        ev_res = await db.execute(select(Evidence).filter(Evidence.case_id == case_id))
+        ev_items = [{"id": e.id, "file_name": e.file_name, "file_path": e.file_path} for e in ev_res.scalars().all()]
+        synth_res = ForensicLeadSynthesisEngine.synthesize_leads(ev_items, case_id=case_id)
+
+        for sl in synth_res.get("leads", []):
+            # Check if not already in out
+            if not any(sl.lead_title == x.title for x in out):
+                out.append(LeadResponseSchema(
+                    id=sl.lead_id,
+                    case_id=case_id,
+                    title=sl.lead_title,
+                    summary=sl.plain_english_summary,
+                    priority=sl.priority,
+                    status="PENDING_REVIEW",
+                    confidence=sl.confidence,
+                    supporting_evidence_ids=sl.evidence_references,
+                    supporting_findings=sl.supporting_observations,
+                    reasoning_factors=sl.directly_established_facts,
+                    reasoning_chain=sl.inferences,
+                    next_recommended_actions=sl.recommended_investigative_actions,
+                    disclaimer=sl.disclaimer,
+                    provenance_type="AI_GENERATED_RECOMMENDATION",
+                    created_at=datetime.utcnow()
+                ))
+
     return out
 
 async def _process_human_decision(

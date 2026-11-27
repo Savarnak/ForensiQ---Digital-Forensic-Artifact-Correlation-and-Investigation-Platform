@@ -271,6 +271,66 @@ export default function LeadReviewBoard({ leads, onLeadUpdated }) {
               <div className="space-y-2">
                 <p className="text-slate-300 text-xs leading-relaxed font-sans">{lead.summary}</p>
 
+                {/* Structured Evidence-Grounded Facts vs Inferences */}
+                {((lead.directly_established_facts && lead.directly_established_facts.length > 0) ||
+                  (lead.inferences && lead.inferences.length > 0) ||
+                  (lead.unknowns_and_limitations && lead.unknowns_and_limitations.length > 0) ||
+                  (lead.alternative_explanations && lead.alternative_explanations.length > 0)) && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 font-mono text-xs">
+                    {lead.directly_established_facts && lead.directly_established_facts.length > 0 && (
+                      <div className="bg-emerald-950/20 border border-emerald-900/40 p-2.5 rounded-lg">
+                        <span className="text-[10px] text-emerald-400 font-bold uppercase block mb-1">
+                          ✓ Directly Established Facts:
+                        </span>
+                        <ul className="space-y-1 text-slate-300 text-[11px] list-disc list-inside">
+                          {lead.directly_established_facts.map((f, i) => (
+                            <li key={i}>{f}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {lead.inferences && lead.inferences.length > 0 && (
+                      <div className="bg-amber-950/20 border border-amber-900/40 p-2.5 rounded-lg">
+                        <span className="text-[10px] text-amber-400 font-bold uppercase block mb-1">
+                          ? Suspected / Inferred Activity:
+                        </span>
+                        <ul className="space-y-1 text-slate-300 text-[11px] list-disc list-inside">
+                          {lead.inferences.map((inf, i) => (
+                            <li key={i}>{inf}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {lead.unknowns_and_limitations && lead.unknowns_and_limitations.length > 0 && (
+                      <div className="bg-rose-950/20 border border-rose-900/40 p-2.5 rounded-lg">
+                        <span className="text-[10px] text-rose-400 font-bold uppercase block mb-1">
+                          ⚠ What Remains Unknown / Limitations:
+                        </span>
+                        <ul className="space-y-1 text-slate-300 text-[11px] list-disc list-inside">
+                          {lead.unknowns_and_limitations.map((u, i) => (
+                            <li key={i}>{u}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {lead.alternative_explanations && lead.alternative_explanations.length > 0 && (
+                      <div className="bg-blue-950/20 border border-blue-900/40 p-2.5 rounded-lg">
+                        <span className="text-[10px] text-blue-400 font-bold uppercase block mb-1">
+                          ℹ Alternative Explanations:
+                        </span>
+                        <ul className="space-y-1 text-slate-300 text-[11px] list-disc list-inside">
+                          {lead.alternative_explanations.map((alt, i) => (
+                            <li key={i}>{alt}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Reasoning Factors */}
                 {lead.reasoning_factors && lead.reasoning_factors.length > 0 && (
                   <div className="bg-slate-900/60 p-3 rounded-lg border border-slate-800 space-y-1.5 font-mono text-xs">

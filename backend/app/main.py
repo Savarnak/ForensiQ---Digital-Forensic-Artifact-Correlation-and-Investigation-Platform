@@ -13,13 +13,13 @@ setup_logging()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info("Initializing ARGUS Backend Foundation...")
+    logger.info("Initializing ForensiQ Backend Foundation...")
     await init_db()
     await neo4j_client.connect()
     qdrant_client.connect()
-    logger.info("ARGUS Backend Foundation Startup Complete.")
+    logger.info("ForensiQ Backend Foundation Startup Complete.")
     yield
-    logger.info("Shutting down ARGUS Backend Services...")
+    logger.info("Shutting down ForensiQ Backend Services...")
     await neo4j_client.close()
 
 # Configure documentation availability based on environment & setting

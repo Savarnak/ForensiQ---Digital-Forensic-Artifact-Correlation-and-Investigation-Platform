@@ -1,362 +1,354 @@
-import React, { useState, useEffect, useMemo } from 'react';
+﻿import React, { useState, useEffect } from 'react';
 import {
-  Calendar,
-  Clock,
-  AlertTriangle,
-  CheckCircle,
-  Info,
-  MapPin,
-  Tag,
-  Search,
-  Filter,
-  FileText,
-  HelpCircle,
-  ShieldAlert,
-  ChevronRight,
-  ExternalLink,
-  X
+  Clock, AlertTriangle, Calendar, Filter, FileText, ArrowRight,
+  Shield, CheckCircle, Terminal, Search, ChevronRight, X, Info
 } from 'lucide-react';
-import { fetchTimeline } from '../services/api';
+import { getAccessToken } from '../services/api';
 
 export default function TimelineView({ activeCase, orchestratorResults }) {
-  const [timelineData, setTimelineData] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [timelineData, setTimelineData] = useState({
+    dated_events: [],
+    undated_activity: [],
+    total_dated: 0,
+    total_undated: 0,
+    total_events: 0
+  });
+  const [isLoading, setIsLoading] = useState(false);
+  const [selectedCategory, setSelectedCategory] = useState('ALL');
+  const [searchTerm, setSearchTerm] = useState('');
   const [selectedEvent, setSelectedEvent] = useState(null);
-  const [filterSource, setFilterSource] = useState('ALL');
-  const [filterType, setFilterType] = useState('ALL');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [filterAnomalyOnly, setFilterAnomalyOnly] = useState(false);
+  const [activeTab, setActiveTab] = useState('DATED'); // 'DATED' or 'UNDATED'
+
+  const caseId = activeCase?.id || activeCase?.case_id;
 
   useEffect(() => {
-    if (activeCase?.id) {
-      loadTimeline();
-    }
-  }, [activeCase?.id, orchestratorResults]);
+    if (!caseId) return;
 
-  const loadTimeline = async () => {
-    setLoading(true);
-    try {
-      const data = await fetchTimeline(activeCase.id);
-      setTimelineData(data);
-    } catch (err) {
-      console.error('Error loading timeline:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
+    let isMounted = true;
+    const fetchTimeline = async () => {
+      setIsLoading(true);
+      try {
+        const token = getAccessToken() || localStorage.getItem('access_token');
+        const headers = token ? { Authorization: `Bearer ${token}` } : {};
+        const response = await fetch(`/api/cases/${caseId}/timeline`, { headers });
+        if (!response.ok) throw new Error(`HTTP error ${response.status}`);
+        const data = await response.json();
+        if (isMounted && data) {
+          setTimelineData({
+            dated_events: data.dated_events || [],
+            undated_activity: data.undated_activity || [],
+            total_dated: data.total_dated || (data.dated_events?.length || 0),
+            total_undated: data.total_undated || (data.undated_activity?.length || 0),
+            total_events: data.total_events || 0
+          });
+        }
+      } catch (err) {
+        console.error('Failed to load timeline from API, checking orchestratorResults fallback:', err);
+        // Fallback to orchestratorResults if available
+        const fallbackDated = orchestratorResults?.correlations?.timeline_events || [];
+        if (isMounted) {
+          setTimelineData({
+            dated_events: fallbackDated,
+            undated_activity: [],
+            total_dated: fallbackDated.length,
+            total_undated: 0,
+            total_events: fallbackDated.length
+          });
+        }
+      } finally {
+        if (isMounted) setIsLoading(false);
+      }
+    };
 
-  const rawEvents = useMemo(() => {
-    return timelineData?.timeline || orchestratorResults?.correlations?.timeline_events || [];
-  }, [timelineData, orchestratorResults]);
+    fetchTimeline();
+    return () => { isMounted = false; };
+  }, [caseId, orchestratorResults]);
 
-  const overlaps = timelineData?.temporal_overlaps || [];
-  const gaps = timelineData?.suspicious_gaps || [];
-  const conflicts = timelineData?.conflicting_timestamps || [];
+  // Filter dated events
+  const filteredDated = timelineData.dated_events.filter(ev => {
+    const matchesCat = selectedCategory === 'ALL' || ev.category === selectedCategory;
+    const matchesSearch = !searchTerm ||
+      ev.normalized_description?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      ev.event_type?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      ev.source_filename?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      ev.actor?.toLowerCase().includes(searchTerm.toLowerCase());
+    return matchesCat && matchesSearch;
+  });
 
-  // Filter sources and event types dynamically
-  const sources = useMemo(() => {
-    return ['ALL', ...new Set(rawEvents.map((e) => e.source_evidence).filter(Boolean))];
-  }, [rawEvents]);
-
-  const eventTypes = useMemo(() => {
-    return ['ALL', ...new Set(rawEvents.map((e) => e.event_type).filter(Boolean))];
-  }, [rawEvents]);
-
-  // Filter events
-  const filteredEvents = useMemo(() => {
-    return rawEvents.filter((evt) => {
-      const matchesSource = filterSource === 'ALL' || evt.source_evidence === filterSource;
-      const matchesType = filterType === 'ALL' || evt.event_type === filterType;
-      const hasAnomaly = (evt.anomalies && evt.anomalies.length > 0) || false;
-      const matchesAnomaly = !filterAnomalyOnly || hasAnomaly;
-
-      const q = searchQuery.toLowerCase();
-      const matchesSearch =
-        !searchQuery ||
-        (evt.description && evt.description.toLowerCase().includes(q)) ||
-        (evt.explanation && evt.explanation.toLowerCase().includes(q)) ||
-        (evt.timestamp && evt.timestamp.toLowerCase().includes(q)) ||
-        (evt.source_evidence && evt.source_evidence.toLowerCase().includes(q));
-
-      return matchesSource && matchesType && matchesAnomaly && matchesSearch;
-    });
-  }, [rawEvents, filterSource, filterType, filterAnomalyOnly, searchQuery]);
-
-  const isKnownTimestamp = (ts) => {
-    if (!ts || ts === 'UNKNOWN' || ts === 'N/A' || ts === 'null') return false;
-    // Check if timestamp parses into valid date
-    const d = new Date(ts);
-    return !isNaN(d.getTime());
-  };
+  // Filter undated activity
+  const filteredUndated = timelineData.undated_activity.filter(ev => {
+    return !searchTerm ||
+      ev.normalized_description?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      ev.raw_event?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      ev.source_filename?.toLowerCase().includes(searchTerm.toLowerCase());
+  });
 
   return (
-    <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-md space-y-6">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 border-b border-slate-800 pb-4">
-        <div>
-          <h2 className="text-lg font-bold text-slate-100 flex items-center gap-2">
-            <Calendar className="w-5 h-5 text-cyan-400" />
-            Chronological Forensic Investigation Timeline ({rawEvents.length} Events)
-          </h2>
-          <p className="text-xs text-slate-400 mt-1">
-            Deterministic temporal sequencing preserving timestamp fidelity, source artifact provenance, and temporal anomaly flags.
+    <div className="space-y-6 max-w-7xl mx-auto">
+      {/* 1. Header Toolbar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-900 border border-slate-800 p-4 rounded-xl shadow-sm">
+        <div className="flex items-center space-x-3">
+          <div className="bg-cyan-950 p-2.5 rounded-lg border border-cyan-800/80 text-cyan-400">
+            <Clock className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-sm font-bold text-slate-100 font-mono uppercase tracking-wider">
+              Forensic Master Timeline
+            </h2>
+            <p className="text-[11px] text-slate-400 font-sans">
+              Evidence-based chronological sequence â€¢ Case: {activeCase?.case_number || activeCase?.id}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="text-xs font-mono text-slate-400 bg-slate-950 px-3 py-1.5 rounded border border-slate-800">
+            DATED EVENTS: <span className="font-bold text-cyan-300">{timelineData.total_dated}</span>
+          </div>
+          <div className="text-xs font-mono text-slate-400 bg-slate-950 px-3 py-1.5 rounded border border-slate-800">
+            UNDATED SHELL: <span className="font-bold text-amber-300">{timelineData.total_undated}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* 2. Controls & Tabs */}
+      <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 bg-slate-900/60 border border-slate-800 p-3 rounded-xl">
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setActiveTab('DATED')}
+            className={`px-3 py-1.5 text-xs font-mono rounded-lg transition-colors flex items-center gap-1.5 ${
+              activeTab === 'DATED'
+                ? 'bg-cyan-950 border border-cyan-700 text-cyan-300 font-bold'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Clock className="w-3.5 h-3.5" />
+            Chronological Timeline ({timelineData.total_dated})
+          </button>
+          <button
+            onClick={() => setActiveTab('UNDATED')}
+            className={`px-3 py-1.5 text-xs font-mono rounded-lg transition-colors flex items-center gap-1.5 ${
+              activeTab === 'UNDATED'
+                ? 'bg-amber-950 border border-amber-700 text-amber-300 font-bold'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Terminal className="w-3.5 h-3.5" />
+            Undated Activity ({timelineData.total_undated})
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {activeTab === 'DATED' && (
+            <select
+              value={selectedCategory}
+              onChange={(e) => setSelectedCategory(e.target.value)}
+              className="bg-slate-950 border border-slate-800 text-slate-300 text-xs rounded-lg px-2.5 py-1.5 font-mono focus:outline-none focus:border-cyan-600"
+            >
+              <option value="ALL">All Categories</option>
+              <option value="AUTHENTICATION">Authentication</option>
+              <option value="SYSTEM_ACTIVITY">System Activity</option>
+              <option value="FILESYSTEM_ACTIVITY">Filesystem Activity</option>
+            </select>
+          )}
+
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-slate-500" />
+            <input
+              type="text"
+              placeholder="Filter events..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="bg-slate-950 border border-slate-800 text-slate-200 text-xs rounded-lg pl-8 pr-3 py-1.5 font-mono w-48 sm:w-64 focus:outline-none focus:border-cyan-600"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* 3. Main Content Area */}
+      {timelineData.total_events === 0 && !isLoading ? (
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center max-w-lg mx-auto space-y-3">
+          <AlertTriangle className="w-8 h-8 text-amber-400 mx-auto" />
+          <h3 className="text-sm font-bold text-slate-200 uppercase font-mono">No Timeline Events Available</h3>
+          <p className="text-xs text-slate-400">
+            No timestamped artifacts were found or ingested for this case. Ingest auth.log, syslog, or timeline.csv to reconstruct event streams.
           </p>
         </div>
-
-        <button
-          onClick={loadTimeline}
-          disabled={loading}
-          className="text-xs font-mono bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800 px-3 py-1.5 rounded-lg transition"
-        >
-          {loading ? 'Reconstructing...' : 'Refresh Timeline'}
-        </button>
-      </div>
-
-      {/* Temporal Anomalies Alert Banner */}
-      {(overlaps.length > 0 || gaps.length > 0 || conflicts.length > 0) && (
-        <div className="bg-amber-950/40 border border-amber-800/60 rounded-xl p-4 space-y-3 font-mono text-xs">
-          <div className="flex items-center justify-between">
-            <h3 className="font-bold text-amber-300 flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-400" />
-              Detected Temporal Anomalies & Integrity Warnings
-            </h3>
-            <button
-              onClick={() => setFilterAnomalyOnly(!filterAnomalyOnly)}
-              className={`px-2 py-0.5 rounded text-[10px] border transition ${
-                filterAnomalyOnly
-                  ? 'bg-amber-500 text-slate-950 font-bold border-amber-400'
-                  : 'bg-slate-900 text-amber-300 border-amber-800'
-              }`}
-            >
-              {filterAnomalyOnly ? 'Showing Anomalies Only (Active)' : 'Filter To Anomalies Only'}
-            </button>
+      ) : activeTab === 'DATED' ? (
+        /* Chronological Dated Events View */
+        <div className="space-y-3">
+          <div className="bg-slate-950/70 border border-slate-850 p-2.5 rounded-lg text-xs font-mono text-slate-400 flex items-center justify-between">
+            <span>SHOWING {filteredDated.length} OF {timelineData.total_dated} DATED EVENTS</span>
+            <span className="text-[11px] text-slate-500">SORTED CHRONOLOGICALLY (UTC)</span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="bg-slate-950/80 p-3 rounded-lg border border-amber-900/60">
-              <span className="text-amber-400 font-bold block mb-1">Temporal Overlaps ({overlaps.length})</span>
-              <p className="text-[11px] text-slate-400">Events within 60s across distinct evidence files suggesting simultaneous activity.</p>
-            </div>
+          <div className="space-y-2">
+            {filteredDated.map((evt, idx) => (
+              <div
+                key={evt.event_id || idx}
+                onClick={() => setSelectedEvent(evt)}
+                className="bg-slate-900 border border-slate-800 hover:border-cyan-500/50 transition-all p-3.5 rounded-xl cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+              >
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="bg-slate-950 border border-slate-800 p-2 rounded-lg text-cyan-400 font-mono text-[11px] shrink-0 text-center w-28">
+                    {evt.event_timestamp ? evt.event_timestamp.replace('Z', '').replace('T', ' ') : 'NO TIME'}
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
+                        evt.category === 'AUTHENTICATION' ? 'bg-rose-950 text-rose-300 border border-rose-800' :
+                        evt.category === 'SYSTEM_ACTIVITY' ? 'bg-blue-950 text-blue-300 border border-blue-800' :
+                        'bg-emerald-950 text-emerald-300 border border-emerald-800'
+                      }`}>
+                        {evt.event_type}
+                      </span>
+                      {evt.actor && (
+                        <span className="text-slate-400 font-mono text-[11px]">
+                          actor: <strong className="text-slate-200">{evt.actor}</strong>
+                        </span>
+                      )}
+                      {evt.is_timestamp_ambiguous && (
+                        <span className="text-amber-400 text-[10px] bg-amber-950/50 border border-amber-800/80 px-1.5 py-0.2 rounded font-mono">
+                          Inferred Year {evt.inferred_year}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-slate-200 font-mono text-xs truncate">
+                      {evt.normalized_description || evt.raw_event}
+                    </p>
+                  </div>
+                </div>
 
-            <div className="bg-slate-950/80 p-3 rounded-lg border border-amber-900/60">
-              <span className="text-amber-400 font-bold block mb-1">Suspicious Inactivity Gaps ({gaps.length})</span>
-              <p className="text-[11px] text-slate-400">Unexplained communications lapses exceeding 10 minutes during active operations.</p>
-            </div>
-
-            <div className="bg-slate-950/80 p-3 rounded-lg border border-amber-900/60">
-              <span className="text-amber-400 font-bold block mb-1">Conflicting Timestamps ({conflicts.length})</span>
-              <p className="text-[11px] text-slate-400">Chronological timestamps with conflicting physical locations or speed violations.</p>
-            </div>
+                <div className="flex items-center gap-2 text-right shrink-0">
+                  <div className="text-[11px] font-mono text-slate-500">
+                    <div>{evt.source_filename}</div>
+                    <div className="text-[10px] text-slate-600">{evt.source_line_reference}</div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-600" />
+                </div>
+              </div>
+            ))}
           </div>
-        </div>
-      )}
-
-      {/* Filter and Search Bar */}
-      <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 font-mono text-xs">
-        <div className="relative flex-1">
-          <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-500" />
-          <input
-            type="text"
-            placeholder="Search timeline descriptions, explanations, sources..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-cyan-500"
-          />
-        </div>
-
-        <div className="flex items-center space-x-2">
-          {/* Source Artifact Filter */}
-          <select
-            value={filterSource}
-            onChange={(e) => setFilterSource(e.target.value)}
-            className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-slate-300 focus:outline-none"
-          >
-            {sources.map((s) => (
-              <option key={s} value={s}>
-                {s === 'ALL' ? 'ALL EVIDENCE SOURCES' : `Source: ${s}`}
-              </option>
-            ))}
-          </select>
-
-          {/* Event Type Filter */}
-          <select
-            value={filterType}
-            onChange={(e) => setFilterType(e.target.value)}
-            className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-slate-300 focus:outline-none"
-          >
-            {eventTypes.map((t) => (
-              <option key={t} value={t}>
-                {t === 'ALL' ? 'ALL EVENT TYPES' : `Type: ${t}`}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      {/* Timeline Stream & Detail Modal */}
-      {filteredEvents.length === 0 ? (
-        <div className="text-center py-12 bg-slate-950/40 border border-dashed border-slate-800 rounded-xl text-slate-500 text-xs font-mono space-y-2">
-          <Clock className="w-8 h-8 text-slate-600 mx-auto" />
-          <p>No timeline events match the selected filters.</p>
-          <p className="text-[11px] text-slate-600">Run the ForensiQ investigation to reconstruct the chronological event sequence.</p>
         </div>
       ) : (
-        <div className="relative border-l-2 border-slate-800 ml-4 space-y-4 font-mono text-xs">
-          {filteredEvents.map((evt, idx) => {
-            const hasValidTime = isKnownTimestamp(evt.timestamp);
-            const isAnomaly = evt.anomalies && evt.anomalies.length > 0;
-            const isSelected = selectedEvent?.event_id === evt.event_id;
+        /* Undated Shell Activity View */
+        <div className="space-y-3">
+          <div className="bg-amber-950/30 border border-amber-900/60 p-3 rounded-lg text-xs font-mono text-amber-300 flex items-start gap-2.5">
+            <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <strong>Undated Shell Activity Section</strong>
+              <p className="text-[11px] text-amber-200/80 mt-0.5 font-sans">
+                These shell commands were recorded in interactive bash history (<code className="font-mono">.bash_history</code>) with strict sequence order.
+                Per digital forensic integrity rules, timestamps are never fabricated or inserted into an invented chronological sequence.
+              </p>
+            </div>
+          </div>
 
-            return (
-              <div key={idx} className="relative pl-6 space-y-2 group">
-                {/* Event Marker */}
-                <div
-                  className={`absolute -left-[9px] top-2.5 w-4 h-4 rounded-full border-2 transition ${
-                    isAnomaly
-                      ? 'bg-amber-950 border-amber-400 group-hover:bg-amber-400'
-                      : hasValidTime
-                      ? 'bg-slate-900 border-cyan-400 group-hover:bg-cyan-400'
-                      : 'bg-slate-900 border-slate-600 border-dashed'
-                  }`}
-                />
-
-                <div
-                  onClick={() => setSelectedEvent(evt)}
-                  className={`bg-slate-950 border rounded-xl p-4 space-y-2 cursor-pointer transition ${
-                    isSelected
-                      ? 'border-cyan-500 shadow-md shadow-cyan-500/10'
-                      : isAnomaly
-                      ? 'border-amber-900/60 hover:border-amber-700'
-                      : 'border-slate-800 hover:border-slate-700'
-                  }`}
-                >
-                  <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-2 border-b border-slate-900 pb-2">
-                    <div className="flex items-center space-x-2 flex-wrap gap-y-1">
-                      <Clock className={`w-3.5 h-3.5 ${hasValidTime ? 'text-cyan-400' : 'text-slate-500'}`} />
-                      {hasValidTime ? (
-                        <span className="font-bold text-cyan-300">{evt.timestamp}</span>
-                      ) : (
-                        <span className="font-bold text-slate-500 italic bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
-                          Timestamp Unavailable / Unknown
-                        </span>
-                      )}
-
-                      <span className="px-2 py-0.5 rounded text-[10px] bg-slate-900 text-slate-300 border border-slate-800">
-                        {evt.event_type || 'EVENT'}
-                      </span>
-
-                      {isAnomaly && (
-                        <span className="px-2 py-0.5 rounded text-[10px] bg-amber-950 text-amber-300 border border-amber-800 flex items-center gap-1 font-bold">
-                          <AlertTriangle className="w-3 h-3" />
-                          {evt.anomalies.join(', ')}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex items-center space-x-2 shrink-0">
-                      <span className="text-[10px] text-slate-400">Source:</span>
-                      <span className="text-emerald-400 font-bold bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
-                        {evt.source_evidence}
-                      </span>
-                    </div>
-                  </div>
-
-                  <p className="text-slate-200 font-sans text-xs leading-relaxed font-medium">
-                    {evt.description}
-                  </p>
-
-                  {evt.explanation && (
-                    <div className="text-[11px] text-slate-400 bg-slate-900/60 p-2.5 rounded-lg border border-slate-800/80 flex items-start space-x-2 font-sans">
-                      <Info className="w-3.5 h-3.5 text-cyan-400 shrink-0 mt-0.5" />
-                      <span>{evt.explanation}</span>
-                    </div>
-                  )}
-
-                  {/* Badges for entities and confidence */}
-                  <div className="flex items-center justify-between pt-1 text-[10px] text-slate-500">
-                    <div className="flex items-center space-x-1 flex-wrap gap-1">
-                      {evt.entities && evt.entities.map((ent, i) => (
-                        <span key={i} className="px-1.5 py-0.5 bg-slate-900 text-cyan-300 rounded border border-slate-800">
-                          {ent}
-                        </span>
-                      ))}
-                      {evt.location && (
-                        <span className="px-1.5 py-0.5 bg-rose-950/60 text-rose-300 rounded border border-rose-800 flex items-center gap-1">
-                          <MapPin className="w-2.5 h-2.5" />
-                          {evt.location}
-                        </span>
-                      )}
-                    </div>
-
-                    <span>Confidence: <strong className="text-slate-300">{evt.confidence ? `${(evt.confidence * 100).toFixed(0)}%` : '95%'}</strong></span>
+          <div className="space-y-2">
+            {filteredUndated.map((evt, idx) => (
+              <div
+                key={evt.event_id || idx}
+                onClick={() => setSelectedEvent(evt)}
+                className="bg-slate-900 border border-slate-800 hover:border-amber-500/50 transition-all p-3.5 rounded-xl cursor-pointer flex items-center justify-between gap-3 text-xs"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-7 h-7 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-center font-mono font-bold text-amber-400 shrink-0">
+                    #{evt.metadata?.sequence_number || idx + 1}
+                  </span>
+                  <div className="min-w-0 space-y-0.5">
+                    <span className="text-[10px] font-mono text-slate-500 uppercase">Interactive Command</span>
+                    <p className="text-slate-100 font-mono text-xs font-bold truncate">
+                      {evt.raw_event || evt.normalized_description}
+                    </p>
                   </div>
                 </div>
+
+                <div className="flex items-center gap-2 text-right shrink-0">
+                  <div className="text-[11px] font-mono text-slate-500">
+                    <div>{evt.source_filename}</div>
+                    <div className="text-[10px] text-slate-600">{evt.source_line_reference}</div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-600" />
+                </div>
               </div>
-            );
-          })}
+            ))}
+          </div>
         </div>
       )}
 
-      {/* Selected Event Details Modal */}
+      {/* 4. Event Detail Modal Drawer */}
       {selectedEvent && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-700 rounded-xl max-w-lg w-full p-6 space-y-4 font-mono text-xs shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="flex items-center space-x-2">
-                <Calendar className="w-4 h-4 text-cyan-400" />
-                <h3 className="font-bold text-slate-100 text-sm">Forensic Timeline Event Details</h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-2xl w-full p-6 space-y-4 shadow-2xl relative">
+            <button
+              onClick={() => setSelectedEvent(null)}
+              className="absolute right-4 top-4 p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="flex items-center gap-3">
+              <div className="bg-cyan-950 p-2.5 rounded-xl border border-cyan-800 text-cyan-400">
+                <FileText className="w-5 h-5" />
               </div>
-              <button
-                onClick={() => setSelectedEvent(null)}
-                className="text-slate-400 hover:text-slate-200"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div>
+                <span className="text-[10px] font-mono uppercase tracking-wider text-cyan-400 font-bold">
+                  Forensic Event Details
+                </span>
+                <h3 className="text-sm font-bold text-slate-100 font-mono">
+                  {selectedEvent.event_type}
+                </h3>
+              </div>
             </div>
 
-            <div className="space-y-3">
-              <div>
-                <span className="text-[10px] text-slate-500 uppercase block">Event Description</span>
-                <p className="font-sans text-sm text-slate-200 font-semibold mt-0.5">{selectedEvent.description}</p>
+            <div className="space-y-3 text-xs font-mono">
+              <div className="bg-slate-950 p-3 rounded-xl border border-slate-850 space-y-1.5">
+                <div className="text-[10px] uppercase text-slate-500 font-bold">Normalized Description</div>
+                <div className="text-slate-200">{selectedEvent.normalized_description}</div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="bg-slate-950 p-2.5 rounded border border-slate-800">
-                  <span className="text-[10px] text-slate-500 uppercase block">Timestamp</span>
-                  <span className="text-cyan-300 font-bold">{selectedEvent.timestamp || 'Unknown / Unavailable'}</span>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-850">
+                  <span className="text-[10px] text-slate-500 block uppercase">Timestamp (UTC)</span>
+                  <span className="text-cyan-300 font-bold">{selectedEvent.event_timestamp || 'UNDATED (Sequence Only)'}</span>
                 </div>
-                <div className="bg-slate-950 p-2.5 rounded border border-slate-800">
-                  <span className="text-[10px] text-slate-500 uppercase block">Source Tool</span>
-                  <span className="text-slate-300 font-bold">{selectedEvent.source_tool || 'TimelineEngine'}</span>
+                <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-850">
+                  <span className="text-[10px] text-slate-500 block uppercase">Raw Artifact Timestamp</span>
+                  <span className="text-slate-300">{selectedEvent.timestamp_raw || 'None'}</span>
+                </div>
+                <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-850">
+                  <span className="text-[10px] text-slate-500 block uppercase">Source File</span>
+                  <span className="text-slate-300">{selectedEvent.source_filename}</span>
+                </div>
+                <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-850">
+                  <span className="text-[10px] text-slate-500 block uppercase">Line Reference</span>
+                  <span className="text-slate-300">{selectedEvent.source_line_reference}</span>
                 </div>
               </div>
 
-              <div className="bg-slate-950 p-3 rounded border border-slate-800 space-y-1">
-                <span className="text-[10px] text-slate-500 uppercase block">Evidence Artifact Provenance</span>
-                <div className="flex items-center space-x-2 text-emerald-400 font-bold">
-                  <FileText className="w-4 h-4 text-emerald-400" />
-                  <span>{selectedEvent.source_evidence}</span>
+              <div className="bg-slate-950 p-3 rounded-xl border border-slate-850 space-y-1">
+                <div className="text-[10px] uppercase text-slate-500 font-bold">Raw Observation</div>
+                <div className="text-slate-300 bg-slate-900 p-2 rounded border border-slate-800 text-[11px] overflow-x-auto">
+                  {selectedEvent.raw_event}
                 </div>
-                <p className="text-[11px] text-slate-400 font-sans mt-1">{selectedEvent.explanation}</p>
               </div>
 
-              {selectedEvent.anomalies && selectedEvent.anomalies.length > 0 && (
-                <div className="bg-amber-950/60 border border-amber-800 p-3 rounded space-y-1 text-amber-300">
-                  <span className="font-bold flex items-center gap-1 text-[11px]">
-                    <AlertTriangle className="w-3.5 h-3.5" />
-                    Temporal Anomaly Detected
-                  </span>
-                  <p className="text-[11px] font-sans text-amber-200/90">{selectedEvent.anomalies.join(', ')}</p>
+              {selectedEvent.provenance && (
+                <div className="bg-slate-950 p-3 rounded-xl border border-slate-850 space-y-1">
+                  <div className="text-[10px] uppercase text-slate-500 font-bold">Provenance Metadata</div>
+                  <pre className="text-[10px] text-slate-400 bg-slate-900 p-2 rounded border border-slate-800 overflow-x-auto">
+                    {JSON.stringify(selectedEvent.provenance, null, 2)}
+                  </pre>
                 </div>
               )}
             </div>
 
-            <div className="pt-3 border-t border-slate-800 flex justify-end">
+            <div className="pt-2 flex justify-end">
               <button
                 onClick={() => setSelectedEvent(null)}
-                className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs"
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-mono font-bold transition"
               >
-                Close
+                Close Details
               </button>
             </div>
           </div>

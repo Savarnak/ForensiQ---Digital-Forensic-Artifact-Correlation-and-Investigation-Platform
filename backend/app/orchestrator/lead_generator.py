@@ -72,7 +72,7 @@ async def lead_generator_node(state: CaseState) -> CaseState:
                 "3. Reconstructed knowledge graph relationships."
             ],
             "next_recommended_actions": [
-                "Review raw findings and knowledge graph in ARGUS Dashboard",
+                "Review raw findings and knowledge graph in ForensiQ Dashboard",
                 "Conduct follow-up deep extraction on secondary evidence"
             ]
         }

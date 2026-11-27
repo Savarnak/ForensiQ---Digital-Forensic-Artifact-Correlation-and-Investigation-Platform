@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback } from 'react';
+﻿import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import {
   ReactFlow,
   MiniMap,
@@ -24,8 +24,15 @@ import {
   ShieldAlert,
   ZoomIn,
   RefreshCw,
-  X
+  X,
+  PlusCircle,
+  Minimize2,
+  Layers,
+  HelpCircle,
+  Tag,
+  CheckCircle2
 } from 'lucide-react';
+import { fetchCaseRelationships } from '../services/api';
 
 const NODE_COLORS = {
   Person: { bg: '#064e3b', border: '#10b981', text: '#6ee7b7', badge: 'bg-emerald-950 text-emerald-300 border-emerald-800' },
@@ -39,30 +46,46 @@ const NODE_COLORS = {
   Default: { bg: '#0f172a', border: '#64748b', text: '#cbd5e1', badge: 'bg-slate-900 text-slate-300 border-slate-700' }
 };
 
-export default function KnowledgeGraphView({ orchestratorResults }) {
+export default function KnowledgeGraphView({ orchestratorResults, activeCase }) {
   const [filterType, setFilterType] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedElement, setSelectedElement] = useState(null); // Node or Edge
   const [elementType, setElementType] = useState(null); // 'node' or 'edge'
+  const [isExpanding, setIsExpanding] = useState(false);
+  const [expandedNodesCount, setExpandedNodesCount] = useState(0);
 
-  const rawNodes = orchestratorResults?.correlations?.knowledge_graph?.nodes || [];
-  const rawEdges = orchestratorResults?.correlations?.knowledge_graph?.edges || [];
+  // Dynamic graph state initialized from orchestrator results
+  const baseRawNodes = orchestratorResults?.correlations?.knowledge_graph?.nodes || [];
+  const baseRawEdges = orchestratorResults?.correlations?.knowledge_graph?.edges || [];
+  const totalEntitiesInCase = orchestratorResults?.correlations?.knowledge_graph?.total_entities_in_case || baseRawNodes.length;
+  const totalRelationshipsInCase = orchestratorResults?.correlations?.knowledge_graph?.total_relationships_in_case || baseRawEdges.length;
+  const isSampled = orchestratorResults?.correlations?.knowledge_graph?.is_sampled || false;
+
+  const [activeNodesList, setActiveNodesList] = useState(baseRawNodes);
+  const [activeEdgesList, setActiveEdgesList] = useState(baseRawEdges);
+
+  // Sync when case or orchestratorResults change
+  useEffect(() => {
+    setActiveNodesList(baseRawNodes);
+    setActiveEdgesList(baseRawEdges);
+    setExpandedNodesCount(0);
+  }, [orchestratorResults]);
 
   // Filter nodes according to type and search query
   const filteredRawNodes = useMemo(() => {
-    return rawNodes.filter((n) => {
+    return activeNodesList.filter((n) => {
       const label = n.label || n.type || 'Entity';
-      const matchesType = filterType === 'ALL' || label === filterType;
+      const matchesType = filterType === 'ALL' || label.toUpperCase() === filterType.toUpperCase();
       const matchesSearch =
         !searchQuery ||
         (n.name && n.name.toLowerCase().includes(searchQuery.toLowerCase())) ||
         (n.id && n.id.toLowerCase().includes(searchQuery.toLowerCase()));
       return matchesType && matchesSearch;
     });
-  }, [rawNodes, filterType, searchQuery]);
+  }, [activeNodesList, filterType, searchQuery]);
 
   const activeNodeIds = useMemo(() => {
-    return new Set(filteredRawNodes.map((n) => n.id));
+    return new Set(filteredRawNodes.map((n) => String(n.id)));
   }, [filteredRawNodes]);
 
   // Layout nodes algorithmically in a circular / layered lattice
@@ -70,9 +93,9 @@ export default function KnowledgeGraphView({ orchestratorResults }) {
     const total = filteredRawNodes.length;
     if (total === 0) return [];
 
-    const radius = Math.max(220, total * 35);
-    const centerX = 400;
-    const centerY = 300;
+    const radius = Math.max(240, total * 30);
+    const centerX = 450;
+    const centerY = 350;
 
     return filteredRawNodes.map((n, idx) => {
       const angle = (idx / total) * 2 * Math.PI;
@@ -114,12 +137,12 @@ export default function KnowledgeGraphView({ orchestratorResults }) {
 
   // Transform edges for React Flow
   const initialEdges = useMemo(() => {
-    return rawEdges
-      .filter((e) => activeNodeIds.has(e.source || e.source_id) && activeNodeIds.has(e.target || e.target_id))
+    return activeEdgesList
+      .filter((e) => activeNodeIds.has(String(e.source || e.source_id)) && activeNodeIds.has(String(e.target || e.target_id)))
       .map((e, idx) => {
         const source = String(e.source || e.source_id);
         const target = String(e.target || e.target_id);
-        const relType = e.relationship || e.type || 'ASSOCIATED_WITH';
+        const relType = e.relationship || e.relationship_type || e.type || 'ASSOCIATED_WITH';
 
         return {
           id: `edge-${idx}-${source}-${target}`,
@@ -139,17 +162,17 @@ export default function KnowledgeGraphView({ orchestratorResults }) {
           data: { raw: e }
         };
       });
-  }, [rawEdges, activeNodeIds]);
+  }, [activeEdgesList, activeNodeIds]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
 
   // Synchronize state when inputs change
-  React.useEffect(() => {
+  useEffect(() => {
     setNodes(initialNodes);
   }, [initialNodes, setNodes]);
 
-  React.useEffect(() => {
+  useEffect(() => {
     setEdges(initialEdges);
   }, [initialEdges, setEdges]);
 
@@ -163,231 +186,297 @@ export default function KnowledgeGraphView({ orchestratorResults }) {
     setElementType('edge');
   }, []);
 
-  const getNodeIcon = (label) => {
-    switch (label) {
-      case 'Person':
-        return <User className="w-4 h-4 text-emerald-400" />;
-      case 'Account':
-        return <Share2 className="w-4 h-4 text-cyan-400" />;
-      case 'Device':
-        return <Smartphone className="w-4 h-4 text-amber-400" />;
-      case 'Location':
-        return <MapPin className="w-4 h-4 text-rose-400" />;
-      case 'Evidence':
-        return <FileText className="w-4 h-4 text-purple-400" />;
-      case 'Event':
-        return <Calendar className="w-4 h-4 text-blue-400" />;
-      default:
-        return <Server className="w-4 h-4 text-slate-400" />;
+  // Incremental node expansion handler
+  const handleExpandSelectedNode = async () => {
+    if (!selectedElement || elementType !== 'node' || !activeCase?.id) return;
+    setIsExpanding(true);
+
+    try {
+      const entityId = selectedElement.id;
+      // Fetch 1st hop connections from server-side paginated API
+      const relData = await fetchCaseRelationships(activeCase.id, {
+        limit: 25,
+        search: entityId
+      });
+
+      if (relData?.items && relData.items.length > 0) {
+        const newNodesMap = new Map(activeNodesList.map(n => [String(n.id), n]));
+        const newEdgesMap = new Map(activeEdgesList.map(e => [`${e.source || e.source_id}_${e.target || e.target_id}_${e.relationship || e.relationship_type}`, e]));
+        let addedCount = 0;
+
+        for (const rel of relData.items) {
+          const srcId = String(rel.source || rel.source_entity_id);
+          const tgtId = String(rel.target || rel.target_entity_id);
+
+          // Add source entity if missing
+          if (!newNodesMap.has(srcId)) {
+            newNodesMap.set(srcId, {
+              id: srcId,
+              label: rel.source_details?.type || 'Entity',
+              name: rel.source_details?.name || srcId,
+              properties: {}
+            });
+            addedCount++;
+          }
+
+          // Add target entity if missing
+          if (!newNodesMap.has(tgtId)) {
+            newNodesMap.set(tgtId, {
+              id: tgtId,
+              label: rel.target_details?.type || 'Entity',
+              name: rel.target_details?.name || tgtId,
+              properties: {}
+            });
+            addedCount++;
+          }
+
+          // Add edge if missing
+          const edgeKey = `${srcId}_${tgtId}_${rel.relationship_type || rel.relationship}`;
+          if (!newEdgesMap.has(edgeKey)) {
+            newEdgesMap.set(edgeKey, {
+              source: srcId,
+              target: tgtId,
+              relationship: rel.relationship_type || rel.relationship,
+              confidence: rel.confidence || 0.90,
+              supporting_evidence: rel.properties?.supporting_evidence || []
+            });
+          }
+        }
+
+        setActiveNodesList(Array.from(newNodesMap.values()));
+        setActiveEdgesList(Array.from(newEdgesMap.values()));
+        setExpandedNodesCount(prev => prev + addedCount);
+      }
+    } catch (err) {
+      console.error('Failed to expand node neighbors:', err);
+    } finally {
+      setIsExpanding(false);
     }
   };
 
-  const entityTypes = ['ALL', ...new Set(rawNodes.map((n) => n.label || n.type).filter(Boolean))];
+  const handleResetGraph = () => {
+    setActiveNodesList(baseRawNodes);
+    setActiveEdgesList(baseRawEdges);
+    setExpandedNodesCount(0);
+    setSelectedElement(null);
+  };
 
   return (
-    <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-md space-y-6">
-      {/* Header & Controls */}
-      <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 border-b border-slate-800 pb-4">
-        <div>
-          <h2 className="text-lg font-bold text-slate-100 flex items-center gap-2">
-            <Share2 className="w-5 h-5 text-cyan-400" />
-            Interactive Forensic Knowledge Graph ({rawNodes.length} Nodes, {rawEdges.length} Edges)
-          </h2>
-          <p className="text-xs text-slate-400 mt-1">
-            Reconstructed relational network of canonical entities and evidence-backed correlation paths.
-          </p>
+    <div className="space-y-4 max-w-7xl mx-auto flex flex-col h-[calc(100vh-8.5rem)]">
+      {/* 1. Header Toolbar with Plain-Language Guidance */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-900 border border-slate-800 p-3.5 rounded-xl shadow-sm shrink-0">
+        <div className="flex items-center space-x-3">
+          <div className="bg-cyan-950 p-2 rounded-lg border border-cyan-800/80 text-cyan-400">
+            <Share2 className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="flex items-center space-x-2">
+              <h2 className="text-sm font-bold text-slate-100 font-sans tracking-wide">
+                Investigation Knowledge Graph & Indicator Fusion
+              </h2>
+              {isSampled && (
+                <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-950 text-amber-400 border border-amber-800">
+                  SAMPLED VIEW (250 NODES / 500 EDGES)
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-400 font-sans">
+              Advanced visualization â€¢ Click any entity or connection to inspect plain-English context without database jargon
+            </p>
+          </div>
         </div>
 
-        {/* Filters and search */}
-        <div className="flex items-center space-x-3 w-full lg:w-auto">
-          <div className="relative flex-1 lg:w-56">
-            <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-500" />
+        {/* Filter & Search Bar */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="Search graph nodes..."
+              placeholder="Search entity..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-cyan-500 font-mono"
+              className="bg-slate-950 border border-slate-800 rounded pl-8 pr-3 py-1.5 text-xs text-slate-200 font-mono placeholder-slate-600 focus:outline-none focus:border-cyan-500 w-44"
             />
           </div>
 
           <select
             value={filterType}
             onChange={(e) => setFilterType(e.target.value)}
-            className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-200 focus:outline-none font-mono"
+            className="bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-xs text-slate-300 font-mono focus:outline-none focus:border-cyan-500"
           >
-            {entityTypes.map((t) => (
-              <option key={t} value={t}>
-                {t === 'ALL' ? 'ALL ENTITY TYPES' : t}
-              </option>
-            ))}
+            <option value="ALL">All Categories</option>
+            <option value="ACCOUNT">Accounts</option>
+            <option value="DEVICE">Devices</option>
+            <option value="PERSON">Persons</option>
+            <option value="IP_ADDRESS">IP Addresses</option>
+            <option value="LOCATION">Locations</option>
+            <option value="EVIDENCE">Evidence Files</option>
           </select>
+
+          <button
+            onClick={handleResetGraph}
+            title="Reset to initial sampled graph"
+            className="p-1.5 bg-slate-950 hover:bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-800 rounded transition-colors text-xs font-mono flex items-center gap-1"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>RESET</span>
+          </button>
         </div>
       </div>
 
-      {/* Main Graph & Detail Drawer */}
-      {rawNodes.length === 0 ? (
-        <div className="bg-slate-950/40 border border-dashed border-slate-800 rounded-xl p-12 text-center text-slate-500 text-xs font-mono space-y-2">
-          <Share2 className="w-8 h-8 text-slate-600 mx-auto" />
-          <p>No knowledge graph entities populated yet.</p>
-          <p className="text-[11px] text-slate-600">Run the ForensiQ investigation to reconstruct entity relationships and correlation paths.</p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
-          {/* React Flow Container */}
-          <div className="lg:col-span-3 h-[520px] bg-slate-950 rounded-xl border border-slate-800 overflow-hidden relative shadow-inner">
-            <ReactFlow
-              nodes={nodes}
-              edges={edges}
-              onNodesChange={onNodesChange}
-              onEdgesChange={onEdgesChange}
-              onNodeClick={onNodeClick}
-              onEdgeClick={onEdgeClick}
-              fitView
-              minZoom={0.2}
-              maxZoom={2.5}
-            >
-              <Background color="#1e293b" gap={18} size={1} />
-              <Controls className="bg-slate-900 border-slate-800 fill-slate-300" />
-              <MiniMap
-                nodeColor={(node) => {
-                  const label = node.data?.raw?.label || node.data?.raw?.type || 'Default';
-                  return NODE_COLORS[label]?.border || '#06b6d4';
-                }}
-                maskColor="rgba(15, 23, 42, 0.75)"
-                className="bg-slate-900 border border-slate-800 rounded-lg overflow-hidden"
-              />
-            </ReactFlow>
+      {/* 2. Main Graph Viewport */}
+      <div className="flex-1 bg-slate-950 border border-slate-800 rounded-xl overflow-hidden relative shadow-inner">
+        {filteredRawNodes.length === 0 ? (
+          <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-3">
+            <Share2 className="w-12 h-12 text-slate-700 animate-pulse" />
+            <h3 className="text-sm font-bold text-slate-400 font-sans uppercase">No Matching Entities in Visible Subgraph</h3>
+            <p className="text-xs text-slate-500 max-w-md font-sans">
+              No entity nodes match the query '{searchQuery}'. Try resetting search or explore the complete dataset via the paginated relationships API.
+            </p>
+          </div>
+        ) : (
+          <ReactFlow
+            nodes={nodes}
+            edges={edges}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+            onNodeClick={onNodeClick}
+            onEdgeClick={onEdgeClick}
+            fitView
+            minZoom={0.1}
+            maxZoom={2.5}
+            defaultEdgeOptions={{ animated: true }}
+          >
+            <Background color="#1e293b" gap={24} size={1} />
+            <Controls className="bg-slate-900 border-slate-800 fill-slate-400" />
+            <MiniMap
+              nodeColor={(node) => {
+                const label = node.data?.raw?.label || node.data?.raw?.type || 'Default';
+                return NODE_COLORS[label]?.border || '#64748b';
+              }}
+              maskColor="rgba(15, 23, 42, 0.75)"
+              className="bg-slate-950 border border-slate-800 rounded"
+            />
+          </ReactFlow>
+        )}
+      </div>
 
-            {/* Instruction pill */}
-            <div className="absolute bottom-3 left-3 pointer-events-none bg-slate-900/90 border border-slate-800/80 px-2.5 py-1 rounded text-[10px] font-mono text-slate-400">
-              Drag nodes to rearrange • Click node or edge to inspect evidence provenance
+      {/* 3. Plain-English Entity / Relationship Explainer Drawer */}
+      {selectedElement && (
+        <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 shadow-xl">
+          <div className="flex items-center justify-between border-b border-slate-800 pb-2.5 mb-3">
+            <div className="flex items-center space-x-2">
+              <Info className="w-4 h-4 text-cyan-400" />
+              <h3 className="text-xs font-bold text-slate-200 font-sans tracking-wide">
+                {elementType === 'node' ? 'What This Entity Represents' : 'Relationship Context & Provenance'}
+              </h3>
+            </div>
+
+            <div className="flex items-center space-x-2">
+              {elementType === 'node' && (
+                <button
+                  onClick={handleExpandSelectedNode}
+                  disabled={isExpanding}
+                  className="flex items-center space-x-1.5 px-2.5 py-1 bg-cyan-950 hover:bg-cyan-900 text-cyan-300 text-xs font-mono rounded border border-cyan-800 disabled:opacity-50 transition-colors"
+                >
+                  <PlusCircle className={`w-3.5 h-3.5 ${isExpanding ? 'animate-spin' : ''}`} />
+                  <span>{isExpanding ? 'EXPANDING...' : 'EXPAND CONNECTED NODES'}</span>
+                </button>
+              )}
+              <button
+                onClick={() => setSelectedElement(null)}
+                className="text-slate-400 hover:text-slate-200 p-1"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
           </div>
 
-          {/* Inspector Drawer */}
-          <div className="lg:col-span-1 bg-slate-950 border border-slate-800 rounded-xl p-4 font-mono text-xs flex flex-col justify-between">
-            {selectedElement ? (
-              <div className="space-y-4 overflow-y-auto max-h-[500px]">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-                  <div className="flex items-center space-x-2">
-                    {elementType === 'node' ? (
-                      getNodeIcon(selectedElement.label || selectedElement.type)
-                    ) : (
-                      <Share2 className="w-4 h-4 text-cyan-400" />
-                    )}
-                    <span className="font-bold text-slate-100 uppercase">
-                      {elementType === 'node' ? 'Entity Inspection' : 'Relationship Inspection'}
-                    </span>
-                  </div>
-                  <button
-                    onClick={() => setSelectedElement(null)}
-                    className="p-1 text-slate-500 hover:text-slate-300"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
+          {elementType === 'node' ? (
+            <div className="space-y-3 text-xs font-sans">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="bg-slate-900 p-2.5 rounded border border-slate-800 space-y-0.5">
+                  <span className="text-[10px] text-slate-500 uppercase font-mono block">Extracted Identifier:</span>
+                  <span className="text-cyan-300 font-bold text-sm block truncate">{selectedElement.name || selectedElement.id}</span>
                 </div>
-
-                {elementType === 'node' ? (
-                  <div className="space-y-3">
-                    <div>
-                      <span className="text-[10px] text-slate-500 block uppercase">Canonical Name</span>
-                      <span className="text-cyan-300 font-bold text-sm">{selectedElement.name || selectedElement.id}</span>
-                    </div>
-
-                    <div>
-                      <span className="text-[10px] text-slate-500 block uppercase">Entity Type</span>
-                      <span className={`inline-block px-2 py-0.5 rounded text-[10px] border ${NODE_COLORS[selectedElement.label || selectedElement.type]?.badge || NODE_COLORS.Default.badge}`}>
-                        {selectedElement.label || selectedElement.type || 'Entity'}
-                      </span>
-                    </div>
-
-                    <div>
-                      <span className="text-[10px] text-slate-500 block uppercase">Entity ID</span>
-                      <span className="text-slate-400 text-[11px] break-all">{selectedElement.id}</span>
-                    </div>
-
-                    {selectedElement.properties && Object.keys(selectedElement.properties).length > 0 && (
-                      <div>
-                        <span className="text-[10px] text-slate-500 block uppercase mb-1">Properties & Attributes</span>
-                        <div className="bg-slate-900 p-2.5 rounded border border-slate-800 text-[11px] text-slate-300 space-y-1">
-                          {Object.entries(selectedElement.properties).map(([k, v]) => (
-                            <div key={k} className="flex justify-between border-b border-slate-800/50 pb-0.5">
-                              <span className="text-slate-400">{k}:</span>
-                              <span className="text-slate-200 font-bold">{String(v)}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {selectedElement.source_evidence && (
-                      <div>
-                        <span className="text-[10px] text-slate-500 block uppercase mb-1">Source Artifact</span>
-                        <span className="px-2 py-1 bg-purple-950/60 border border-purple-800 text-purple-300 rounded block text-[11px]">
-                          {selectedElement.source_evidence}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    <div>
-                      <span className="text-[10px] text-slate-500 block uppercase">Relationship</span>
-                      <span className="text-cyan-400 font-bold text-sm">{selectedElement.relationship || selectedElement.type}</span>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 text-[11px]">
-                      <div className="bg-slate-900 p-2 rounded border border-slate-800">
-                        <span className="text-slate-500 block text-[9px] uppercase">Source</span>
-                        <span className="text-slate-200 font-bold truncate block">{selectedElement.source || selectedElement.source_id}</span>
-                      </div>
-                      <div className="bg-slate-900 p-2 rounded border border-slate-800">
-                        <span className="text-slate-500 block text-[9px] uppercase">Target</span>
-                        <span className="text-slate-200 font-bold truncate block">{selectedElement.target || selectedElement.target_id}</span>
-                      </div>
-                    </div>
-
-                    {selectedElement.supporting_evidence && (
-                      <div>
-                        <span className="text-[10px] text-slate-500 block uppercase mb-1">Supporting Forensic Artifacts</span>
-                        <div className="space-y-1">
-                          {(Array.isArray(selectedElement.supporting_evidence) ? selectedElement.supporting_evidence : [selectedElement.supporting_evidence]).map((ev, i) => (
-                            <span key={i} className="px-2 py-1 bg-purple-950/60 border border-purple-800 text-purple-300 rounded block text-[11px]">
-                              {typeof ev === 'object' ? (ev.file_name || JSON.stringify(ev)) : String(ev)}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {selectedElement.properties && (
-                      <div>
-                        <span className="text-[10px] text-slate-500 block uppercase mb-1">Relationship Properties</span>
-                        <pre className="bg-slate-900 p-2 rounded border border-slate-800 text-[10px] text-slate-300 whitespace-pre-wrap">
-                          {JSON.stringify(selectedElement.properties, null, 2)}
-                        </pre>
-                      </div>
-                    )}
-                  </div>
-                )}
+                <div className="bg-slate-900 p-2.5 rounded border border-slate-800 space-y-0.5">
+                  <span className="text-[10px] text-slate-500 uppercase font-mono block">Detected Category:</span>
+                  <span className="text-slate-200 font-bold block">{selectedElement.label || selectedElement.type || 'Entity'}</span>
+                </div>
+                <div className="bg-slate-900 p-2.5 rounded border border-slate-800 space-y-0.5">
+                  <span className="text-[10px] text-slate-500 uppercase font-mono block">Graph Expansion:</span>
+                  <span className="text-emerald-400 font-bold block">
+                    {expandedNodesCount > 0 ? `+${expandedNodesCount} Nodes Discovered` : 'Ready for expansion'}
+                  </span>
+                </div>
               </div>
-            ) : (
-              <div className="h-full flex flex-col items-center justify-center text-center p-6 text-slate-500 space-y-2">
-                <Info className="w-8 h-8 text-slate-600" />
-                <p className="font-bold text-slate-400">Node & Edge Inspector</p>
-                <p className="text-[11px] text-slate-600 font-sans">
-                  Select any entity or connection in the graph to inspect its properties and supporting forensic evidence.
+
+              {/* Honest Context & Meaning Box */}
+              <div className="bg-slate-900/90 p-3 rounded-lg border border-slate-800 space-y-1">
+                <span className="text-cyan-400 font-mono font-bold text-[10px] uppercase block">Investigative Meaning & Caution:</span>
+                <p className="text-slate-300 text-[11px] leading-relaxed">
+                  This identifier was extracted from the evidence. In the CASE-003 benchmark, entity extraction precision was 16.90%. Unless verified by cross-referencing log files (e.g. <code className="text-cyan-400">auth.log</code> or <code className="text-cyan-400">.bash_history</code>), its real-world identity and investigative significance should be treated as unverified.
                 </p>
               </div>
-            )}
-
-            {/* Quick Summary Pill */}
-            <div className="pt-3 border-t border-slate-800 text-[10px] text-slate-500 flex justify-between">
-              <span>Visible Entities: <strong className="text-slate-300">{filteredRawNodes.length}</strong></span>
-              <span>Connections: <strong className="text-slate-300">{initialEdges.length}</strong></span>
             </div>
-          </div>
+          ) : (
+            <div className="space-y-3 text-xs font-sans">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="bg-slate-900 p-2.5 rounded border border-slate-800 space-y-0.5">
+                  <span className="text-[10px] text-slate-500 uppercase font-mono block">Connection Type:</span>
+                  <span className="text-cyan-400 font-bold text-sm block">{selectedElement.relationship || selectedElement.relationship_type}</span>
+                </div>
+                <div className="bg-slate-900 p-2.5 rounded border border-slate-800 space-y-0.5">
+                  <span className="text-[10px] text-slate-500 uppercase font-mono block">Endpoints:</span>
+                  <span className="text-slate-200 font-mono text-[11px] block truncate">{selectedElement.source} â†’ {selectedElement.target}</span>
+                </div>
+                <div className="bg-slate-900 p-2.5 rounded border border-slate-800 space-y-0.5">
+                  <span className="text-[10px] text-slate-500 uppercase font-mono block">Classification:</span>
+                  <span className={`font-bold block ${
+                    selectedElement.classification === 'OBSERVED' ? 'text-emerald-400' :
+                    selectedElement.classification === 'INFERRED' ? 'text-cyan-400' : 'text-purple-300'
+                  }`}>
+                    {selectedElement.classification || (selectedElement.verification_status ? 'Verified Forensic Relationship' : 'Co-occurrence Link')}
+                  </span>
+                </div>
+              </div>
+
+              {/* Source Evidence & Provenance Details */}
+              {(selectedElement.evidence_source || selectedElement.description) && (
+                <div className="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-cyan-400 font-mono font-bold text-[10px] uppercase">
+                      Evidence Provenance & Verification
+                    </span>
+                    <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800 font-mono font-bold">
+                      {selectedElement.verification_status || 'VERIFIED'}
+                    </span>
+                  </div>
+                  {selectedElement.evidence_source && (
+                    <div className="text-[11px] font-mono text-slate-400">
+                      Source Artifact: <strong className="text-slate-200">{selectedElement.evidence_source}</strong>
+                    </div>
+                  )}
+                  {selectedElement.description && (
+                    <p className="text-slate-300 text-xs font-sans leading-relaxed">
+                      {selectedElement.description}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="bg-slate-900/90 p-3 rounded-lg border border-slate-800 space-y-1">
+                <span className="text-amber-400 font-mono font-bold text-[10px] uppercase block">Forensic Distinction (Provenance vs Proof):</span>
+                <p className="text-slate-300 text-[11px] leading-relaxed">
+                  {selectedElement.classification === 'OBSERVED'
+                    ? 'This relationship was directly observed within structured system configuration or authentication logs.'
+                    : selectedElement.classification === 'INFERRED'
+                    ? 'This relationship was inferred by correlating dual-source forensic evidence (e.g. command history cross-referenced with hosts resolution or sudo audit logs).'
+                    : 'This link represents that both entities appeared within the same evidence file or task context. In digital forensics, co-occurrence does not constitute proof of conspiracy, ownership, or causation.'}
+                </p>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
