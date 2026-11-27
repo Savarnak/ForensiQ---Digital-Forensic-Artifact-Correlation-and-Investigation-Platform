@@ -1,0 +1,22 @@
+{
+  "synthetic_intel_feed": {
+    "version": "1.0-SYNTHETIC",
+    "notice": "SYNTHETIC TEST EVIDENCE ONLY - Reserved Documentation IPs per RFC 5737",
+    "indicators": [
+      {
+        "indicator": "198.51.100.45",
+        "type": "IPv4",
+        "category": "Inbound Proxy / Automated Scanner",
+        "threat_confidence": 0.88,
+        "notes": "Repeated unauthorized SSH probing followed by credential attacks."
+      },
+      {
+        "indicator": "203.0.113.190",
+        "type": "IPv4",
+        "category": "Suspicious File Dropzone / Exfiltration Target",
+        "threat_confidence": 0.94,
+        "notes": "External SSH receiver listening on non-standard port 2222."
+      }
+    ]
+  }
+}

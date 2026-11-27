@@ -1,4 +1,27 @@
-const API_BASE = 'https://forensiq-2c4x.onrender.com/api';
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
+
+// In-memory access token storage (avoids vulnerable localStorage JWT storage)
+let inMemoryAccessToken = null;
+
+export function setAccessToken(token) {
+  inMemoryAccessToken = token;
+}
+
+export function getAccessToken() {
+  return inMemoryAccessToken;
+}
+
+async function authFetch(url, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (inMemoryAccessToken) {
+    headers['Authorization'] = `Bearer ${inMemoryAccessToken}`;
+  }
+  return fetch(url, {
+    ...options,
+    headers,
+    credentials: 'include', // Allows HTTP-only cookie exchange
+  });
+}
 
 async function parseJsonResponse(res, defaultErrMsg) {
   const text = await res.text();
@@ -40,6 +63,71 @@ async function parseJsonResponse(res, defaultErrMsg) {
   }
 }
 
+export async function apiLogin(username, password) {
+  const res = await authFetch(`${API_BASE}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+  });
+  const data = await parseJsonResponse(res, 'Login failed');
+  if (data && data.access_token) {
+    setAccessToken(data.access_token);
+  }
+  return data;
+}
+
+export async function apiRegister(username, email, password, role = 'INVESTIGATOR') {
+  const res = await authFetch(`${API_BASE}/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, email, password, role }),
+  });
+  return parseJsonResponse(res, 'Registration failed');
+}
+
+export async function apiGetCurrentUser() {
+  const res = await authFetch(`${API_BASE}/auth/me`);
+  return parseJsonResponse(res, 'Failed to fetch current user');
+}
+
+export async function apiLogout() {
+  try {
+    await authFetch(`${API_BASE}/auth/logout`, { method: 'POST' });
+  } finally {
+    setAccessToken(null);
+  }
+}
+
+export async function fetchAdminUsers() {
+  const res = await authFetch(`${API_BASE}/auth/admin/users`);
+  return parseJsonResponse(res, 'Failed to fetch user list');
+}
+
+export async function createAdminUser(userData) {
+  const res = await authFetch(`${API_BASE}/auth/admin/users`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(userData),
+  });
+  return parseJsonResponse(res, 'Failed to create user');
+}
+
+export async function updateUserRole(userId, newRole) {
+  const res = await authFetch(`${API_BASE}/auth/admin/users/${userId}/role?new_role=${newRole}`, {
+    method: 'PUT',
+  });
+  return parseJsonResponse(res, 'Failed to update user role');
+}
+
+export async function assignCaseInvestigator(caseId, assignedInvestigatorId) {
+  const res = await authFetch(`${API_BASE}/cases/${caseId}/assign`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ assigned_investigator_id: assignedInvestigatorId }),
+  });
+  return parseJsonResponse(res, 'Failed to assign case investigator');
+}
+
 export async function fetchHealth() {
   const res = await fetch(`${API_BASE}/health`);
   return parseJsonResponse(res, 'Backend server unavailable');
@@ -65,6 +153,14 @@ export async function loadSyntheticCase() {
     headers: { 'Content-Type': 'application/json' },
   });
   return parseJsonResponse(res, 'Failed to load synthetic case 001');
+}
+
+export async function loadSyntheticCase002() {
+  const res = await fetch(`${API_BASE}/cases/synthetic/case_002`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  return parseJsonResponse(res, 'Failed to load synthetic case 002');
 }
 
 export async function fetchCaseById(caseId) {
@@ -136,6 +232,16 @@ export async function fetchAuditEvents(caseId) {
   const res = await fetch(`${API_BASE}/cases/${caseId}/audit`);
   const data = await parseJsonResponse(res, 'Failed to fetch audit events');
   return data || [];
+}
+
+export async function verifyCaseAuditChain(caseId) {
+  const res = await fetch(`${API_BASE}/cases/${caseId}/audit/verify`);
+  return parseJsonResponse(res, 'Failed to verify audit hash chain');
+}
+
+export async function fetchCaseReport(caseId) {
+  const res = await fetch(`${API_BASE}/cases/${caseId}/report`);
+  return parseJsonResponse(res, 'Failed to generate investigation report');
 }
 
 export async function fetchLeads(caseId) {

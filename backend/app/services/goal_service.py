@@ -6,6 +6,7 @@ from typing import List
 from app.models.case import Case
 from app.models.goal import InvestigationGoal
 from app.models.audit import AuditEvent
+from app.services.audit_service import AuditService
 from app.schemas.goal import InvestigationGoalCreate
 
 class GoalService:
@@ -27,13 +28,13 @@ class GoalService:
         )
         db.add(goal)
 
-        audit = AuditEvent(
+        await AuditService.record_event(
+            db=db,
             case_id=case_id,
             event_type="GOAL_ADDED",
             actor="INVESTIGATOR",
             details={"goal_text": payload.goal_text, "priority": payload.priority}
         )
-        db.add(audit)
 
         await db.commit()
         await db.refresh(goal)

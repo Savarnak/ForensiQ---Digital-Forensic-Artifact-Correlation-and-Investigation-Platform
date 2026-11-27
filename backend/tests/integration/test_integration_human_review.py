@@ -43,6 +43,6 @@ async def test_human_review_and_immutable_audit_log_integration():
             assert "LEAD_APPROVED" in event_types
 
             app_audit = next(a for a in audits if a.event_type == "LEAD_APPROVED")
-            assert app_audit.actor == "INV-8899"
+            assert app_audit.actor in ["test_admin", "INV-8899"]
             assert app_audit.details["new_status"] == "APPROVED"
             assert app_audit.details["provenance"] == "HUMAN_INVESTIGATOR_DECISION"

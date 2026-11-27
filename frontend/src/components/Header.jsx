@@ -1,8 +1,10 @@
 import React from 'react';
-import { Shield, Cpu, Activity, UserCheck, AlertTriangle } from 'lucide-react';
+import { Shield, Activity, UserCheck, LogOut } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 
 export default function Header({ systemStatus, activeCase }) {
   const isHealthy = systemStatus?.status === 'ok';
+  const { currentUser, logout } = useAuth();
 
   return (
     <header className="bg-slate-900 border-b border-slate-800 px-6 py-4 flex items-center justify-between sticky top-0 z-40 shadow-lg">
@@ -50,8 +52,24 @@ export default function Header({ systemStatus, activeCase }) {
 
         <div className="flex items-center space-x-2 text-xs bg-slate-800/80 border border-slate-700 text-slate-200 px-3 py-1.5 rounded-md font-mono">
           <UserCheck className="w-3.5 h-3.5 text-cyan-400" />
-          <span>INV-4099</span>
+          <span>{currentUser ? currentUser.username : 'OFFLINE'}</span>
+          {currentUser?.role && (
+            <span className="text-[10px] text-cyan-300 bg-cyan-950 px-1.5 py-0.5 rounded border border-cyan-800">
+              {currentUser.role}
+            </span>
+          )}
         </div>
+
+        {currentUser && (
+          <button
+            onClick={logout}
+            title="Log out of session"
+            className="flex items-center space-x-1 text-xs bg-red-950/40 hover:bg-red-900/60 border border-red-800/50 text-red-300 px-2.5 py-1.5 rounded-md transition-colors"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Logout</span>
+          </button>
+        )}
       </div>
     </header>
   );

@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+!**/.env.example
 # Python
 __pycache__/
 *.py[cod]
@@ -19,6 +20,8 @@ ENV/
 # Runtime-generated evidence and local application data
 /backend/data/evidence/
 /backend/data/
+/data/evidence/
+data/evidence/
 # Frontend dependencies and build artifacts
 /frontend/node_modules/
 /frontend/dist/

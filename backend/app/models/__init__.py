@@ -9,9 +9,12 @@ from app.models.task import InvestigationTask
 from app.models.run import InvestigationRun
 from app.models.audit import AuditEvent, AuditLog
 from app.models.lead import Lead, LeadStatus
+from app.models.user import User, UserRole
 
 __all__ = [
     "Base",
+    "User",
+    "UserRole",
     "Case",
     "CaseStatus",
     "Evidence",

@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import Header from './components/Header';
+import AuthModal from './components/AuthModal';
+import { useAuth } from './context/AuthContext';
 import CaseDashboard from './components/CaseDashboard';
 import EvidenceWorkspace from './components/EvidenceWorkspace';
 import InvestigationGoal from './components/InvestigationGoal';
@@ -11,6 +13,7 @@ import LeadReviewBoard from './components/LeadReviewBoard';
 import GapContradictionPanel from './components/GapContradictionPanel';
 import AuditTrailView from './components/AuditTrailView';
 import ExecutionLogsModal from './components/ExecutionLogsModal';
+import AdminWorkspace from './components/AdminWorkspace';
 
 import {
   fetchHealth,
@@ -32,10 +35,13 @@ const VALID_TABS = [
   'timeline',
   'leads',
   'gaps',
-  'audit'
+  'audit',
+  'admin'
 ];
 
 export default function App() {
+  const { currentUser, isAuthenticated, isLoading: authLoading } = useAuth();
+  const isAdmin = currentUser?.role === 'ADMIN';
   const [systemStatus, setSystemStatus] = useState(null);
   const [cases, setCases] = useState([]);
   const [activeCase, setActiveCase] = useState(null);
@@ -296,6 +302,21 @@ export default function App() {
    * RENDER
    * ---------------------------------------------------------
    */
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3 text-slate-400 font-mono text-sm">
+          <div className="w-8 h-8 border-2 border-cyan-500 border-t-transparent rounded-full animate-spin" />
+          <span>Verifying cryptographic session...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return <AuthModal onAuthenticated={loadInitialData} />;
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-slate-950 text-slate-100 font-sans selection:bg-cyan-500 selection:text-slate-950">
 
@@ -437,6 +458,19 @@ export default function App() {
             10. Audit Trail
           </button>
 
+          {/* 11. ADMIN (Only visible to ADMIN users) */}
+          {isAdmin && (
+            <button
+              onClick={() => setActiveTab('admin')}
+              className={`px-4 py-2.5 rounded-lg transition whitespace-nowrap border border-purple-500/40 ${activeTab === 'admin'
+                  ? 'bg-purple-600 text-white shadow-purple-600/20 shadow-sm font-extrabold'
+                  : 'text-purple-300 hover:bg-purple-950/40 hover:text-purple-200'
+                }`}
+            >
+              11. Administration
+            </button>
+          )}
+
         </div>
 
         {/* =====================================================
@@ -450,6 +484,7 @@ export default function App() {
             activeCase={activeCase}
             onSelectCase={handleCaseSelect}
             onCaseCreated={handleCaseCreated}
+            onNavigateTab={setActiveTab}
           />
         )}
 
@@ -521,8 +556,17 @@ export default function App() {
         {/* 10. AUDIT TRAIL */}
         {activeTab === 'audit' && (
           <AuditTrailView
+            activeCase={activeCase}
             auditEvents={auditEvents}
             orchestratorResults={orchestratorResults}
+          />
+        )}
+
+        {/* 11. ADMINISTRATION (ADMIN ONLY) */}
+        {activeTab === 'admin' && isAdmin && (
+          <AdminWorkspace
+            cases={cases}
+            onCaseUpdated={handleCaseSelect}
           />
         )}
 

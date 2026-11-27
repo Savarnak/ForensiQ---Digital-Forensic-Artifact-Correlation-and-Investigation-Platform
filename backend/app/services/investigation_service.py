@@ -8,6 +8,7 @@ import uuid
 from app.models.case import Case
 from app.models.run import InvestigationRun
 from app.models.audit import AuditEvent
+from app.services.audit_service import AuditService
 from app.schemas.investigation import InvestigationRunCreate
 
 class InvestigationService:
@@ -34,13 +35,13 @@ class InvestigationService:
         )
         db.add(new_run)
 
-        audit = AuditEvent(
+        await AuditService.record_event(
+            db=db,
             case_id=case_id,
             event_type="INVESTIGATION_INITIALIZED",
             actor="ARGUS_SYSTEM",
             details={"run_id": run_id, "goal_id": goal_id}
         )
-        db.add(audit)
 
         await db.commit()
 

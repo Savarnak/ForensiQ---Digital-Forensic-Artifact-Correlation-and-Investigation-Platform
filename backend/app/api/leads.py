@@ -6,14 +6,19 @@ from typing import List, Optional, Any
 from datetime import datetime
 
 from app.core.database import get_db
+from app.core.auth import get_current_user, require_reviewer_or_admin
 from app.models.lead import Lead, LeadStatus, LEAD_DISCLAIMER_TEXT
+from app.models.case import Case
+from app.models.user import User
 from app.models.audit import AuditEvent
+from app.services.audit_service import AuditService
+from app.services.authorization_service import AuthorizationService
 from app.core.logging import logger
 
 router = APIRouter(prefix="/leads", tags=["Leads & Human-in-the-Loop Review"])
 
 class HumanReviewPayload(BaseModel):
-    investigator_id: str = Field(..., json_schema_extra={"example": "OFFICER-7781"})
+    investigator_id: Optional[str] = Field(None, json_schema_extra={"example": "OFFICER-7781"})
     reason: Optional[str] = Field(None, json_schema_extra={"example": "Geotag cross-reference verified with cell tower CDR logs."})
 
 class LeadResponseSchema(BaseModel):
@@ -73,6 +78,7 @@ async def _process_human_decision(
     new_status_enum: LeadStatus,
     action_label: str,
     payload: HumanReviewPayload,
+    current_user: Optional[User],
     db: AsyncSession
 ) -> LeadResponseSchema:
     """Helper method to process human investigator decision and record an immutable AuditEvent."""
@@ -81,23 +87,52 @@ async def _process_human_decision(
     if not lead:
         raise HTTPException(status_code=404, detail=f"Lead '{lead_id}' not found.")
 
+    # Determine actor identity: trust authenticated session over request body
+    if current_user:
+        actor_name = current_user.username
+        user_role = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
+
+        # 1. RBAC check: Only REVIEWER or ADMIN may approve or reject leads
+        if action_label in ["APPROVED", "REJECTED"]:
+            if user_role not in ["REVIEWER", "ADMIN"]:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Investigators cannot approve or reject leads. Reviewer or Admin authorization required."
+                )
+
+        # 2. Case authorization & Self-approval prevention
+        stmt_case = select(Case).filter(Case.id == lead.case_id)
+        res_case = await db.execute(stmt_case)
+        parent_case = res_case.scalars().first()
+
+        if parent_case and user_role != "ADMIN":
+            # An investigator cannot approve their own lead or lead on a case they own as investigator
+            if parent_case.assigned_investigator_id == current_user.id and action_label in ["APPROVED", "REJECTED"]:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Conflict of interest: Investigators cannot approve or reject leads on their own assigned cases."
+                )
+    else:
+        actor_name = payload.investigator_id or "OFFICER-7781"
+
     prev_status = lead.status.value if hasattr(lead.status, "value") else str(lead.status)
     new_status = new_status_enum.value
 
     # Update Lead state
     lead.status = new_status_enum
     lead.reviewed_at = datetime.utcnow()
-    lead.reviewed_by = payload.investigator_id
+    lead.reviewed_by = actor_name
     lead.reviewer_notes = payload.reason
 
-    # Create Immutable AuditEvent Record
-    audit_event = AuditEvent(
+    # Create Cryptographically Chained AuditEvent Record
+    await AuditService.record_event(
+        db=db,
         case_id=lead.case_id,
         event_type=f"LEAD_{action_label}",
-        actor=payload.investigator_id,
+        actor=actor_name,
         details={
             "lead_id": lead.id,
-            "investigator_id": payload.investigator_id,
+            "investigator_id": actor_name,
             "action": action_label,
             "timestamp": lead.reviewed_at.isoformat(),
             "previous_status": prev_status,
@@ -106,12 +141,11 @@ async def _process_human_decision(
             "provenance": "HUMAN_INVESTIGATOR_DECISION"
         }
     )
-    db.add(audit_event)
 
     await db.commit()
     await db.refresh(lead)
 
-    logger.info(f"[Human-in-the-Loop] Lead {lead_id} status transitioned from {prev_status} -> {new_status} by {payload.investigator_id}")
+    logger.info(f"[Human-in-the-Loop] Lead {lead_id} status transitioned from {prev_status} -> {new_status} by {actor_name}")
 
     return LeadResponseSchema(
         id=lead.id,
@@ -135,21 +169,41 @@ async def _process_human_decision(
     )
 
 @router.post("/{lead_id}/approve", response_model=LeadResponseSchema)
-async def approve_lead(lead_id: str, payload: HumanReviewPayload, db: AsyncSession = Depends(get_db)):
-    """POST /api/leads/{lead_id}/approve - Human investigator approves candidate lead."""
-    return await _process_human_decision(lead_id, LeadStatus.APPROVED, "APPROVED", payload, db)
+async def approve_lead(
+    lead_id: str,
+    payload: HumanReviewPayload,
+    current_user: Optional[User] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """POST /api/leads/{lead_id}/approve - Reviewer or Admin approves candidate lead."""
+    return await _process_human_decision(lead_id, LeadStatus.APPROVED, "APPROVED", payload, current_user, db)
 
 @router.post("/{lead_id}/reject", response_model=LeadResponseSchema)
-async def reject_lead(lead_id: str, payload: HumanReviewPayload, db: AsyncSession = Depends(get_db)):
-    """POST /api/leads/{lead_id}/reject - Human investigator rejects candidate lead."""
-    return await _process_human_decision(lead_id, LeadStatus.REJECTED, "REJECTED", payload, db)
+async def reject_lead(
+    lead_id: str,
+    payload: HumanReviewPayload,
+    current_user: Optional[User] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """POST /api/leads/{lead_id}/reject - Reviewer or Admin rejects candidate lead."""
+    return await _process_human_decision(lead_id, LeadStatus.REJECTED, "REJECTED", payload, current_user, db)
 
 @router.post("/{lead_id}/request-analysis", response_model=LeadResponseSchema)
-async def request_analysis_lead(lead_id: str, payload: HumanReviewPayload, db: AsyncSession = Depends(get_db)):
-    """POST /api/leads/{lead_id}/request-analysis - Human investigator requests further analysis."""
-    return await _process_human_decision(lead_id, LeadStatus.NEEDS_MORE_ANALYSIS, "NEEDS_MORE_ANALYSIS", payload, db)
+async def request_analysis_lead(
+    lead_id: str,
+    payload: HumanReviewPayload,
+    current_user: Optional[User] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """POST /api/leads/{lead_id}/request-analysis - Investigator or Reviewer requests further analysis."""
+    return await _process_human_decision(lead_id, LeadStatus.NEEDS_MORE_ANALYSIS, "NEEDS_MORE_ANALYSIS", payload, current_user, db)
 
 @router.patch("/{lead_id}/review", response_model=LeadResponseSchema)
-async def review_lead_legacy(lead_id: str, payload: HumanReviewPayload, db: AsyncSession = Depends(get_db)):
+async def review_lead_legacy(
+    lead_id: str,
+    payload: HumanReviewPayload,
+    current_user: Optional[User] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
     """Legacy PATCH review endpoint."""
-    return await _process_human_decision(lead_id, LeadStatus.APPROVED, "APPROVED", payload, db)
+    return await _process_human_decision(lead_id, LeadStatus.APPROVED, "APPROVED", payload, current_user, db)

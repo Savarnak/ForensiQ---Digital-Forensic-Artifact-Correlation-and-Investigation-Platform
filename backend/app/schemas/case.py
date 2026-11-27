@@ -6,6 +6,10 @@ class CaseCreate(BaseModel):
     case_number: str = Field(..., json_schema_extra={"example": "CASE-2026-0891"})
     title: str = Field(..., json_schema_extra={"example": "Operation Cygnus - Coordinated Online Grooming Network"})
     description: Optional[str] = Field(None, json_schema_extra={"example": "Multi-platform digital evidence analysis case"})
+    assigned_investigator_id: Optional[str] = None
+
+class CaseAssignRequest(BaseModel):
+    assigned_investigator_id: str
 
 class CaseResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -15,5 +19,7 @@ class CaseResponse(BaseModel):
     title: str
     description: Optional[str]
     status: str
+    created_by_id: Optional[str] = None
+    assigned_investigator_id: Optional[str] = None
     created_at: datetime
     updated_at: datetime

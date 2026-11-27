@@ -1,0 +1,6 @@
+{
+  "case_number": "CASE-2026-SYNTH-002",
+  "title": "Operation Citadel - Suspicious Remote Infiltration & Lateral Movement",
+  "description": "Synthetic multi-source forensic case testing remote SSH brute-force attempts, successful credential misuse, privileged shell commands, staging exfiltration, and threat intelligence destination correlation using RFC 5737 reserved documentation IP networks (198.51.100.0/24 and 203.0.113.0/24).",
+  "investigation_goal": "Investigate whether the available digital evidence indicates suspicious remote access activity, credential compromise, or staging of sensitive artifacts."
+}

@@ -1,0 +1,5 @@
+username,uid,gid,home_directory,shell,last_password_change,account_status
+root,0,0,/root,/bin/bash,2026-01-10,LOCKED
+secops_admin,1001,1001,/home/secops_admin,/bin/bash,2026-08-01,ACTIVE
+operator,1002,1002,/home/operator,/bin/bash,2026-07-15,ACTIVE
+backup_svc,1003,1003,/var/backups,/usr/sbin/nologin,2026-03-20,SYSTEM

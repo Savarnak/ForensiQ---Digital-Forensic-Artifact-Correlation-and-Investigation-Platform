@@ -4,7 +4,7 @@ import json
 import csv
 import os
 from typing import List, Dict, Any, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 from pydantic import BaseModel, Field, ConfigDict
 from app.core.logging import logger
 
@@ -207,6 +207,10 @@ class TimelineEngine:
         for e in events:
             dt = cls.parse_timestamp(e.timestamp)
             if dt:
+                # Normalize naive datetimes to UTC aware for comparison safety
+                if dt.tzinfo is None:
+                    from datetime import timezone
+                    dt = dt.replace(tzinfo=timezone.utc)
                 valid_events.append((dt, e))
 
         valid_events.sort(key=lambda x: x[0])
@@ -294,9 +298,17 @@ class TimelineEngine:
         anomaly_results = cls.detect_anomalies(unique_events)
 
         # Sort timeline chronologically
+        def _safe_dt_key(e):
+            dt = cls.parse_timestamp(e.timestamp)
+            if not dt:
+                return datetime.min.replace(tzinfo=timezone.utc)
+            if dt.tzinfo is None:
+                return dt.replace(tzinfo=timezone.utc)
+            return dt
+
         sorted_events = sorted(
             unique_events,
-            key=lambda e: cls.parse_timestamp(e.timestamp) or datetime.min
+            key=_safe_dt_key
         )
 
         summary = f"Timeline engine merged {len(sorted_events)} events across evidence sources. " \

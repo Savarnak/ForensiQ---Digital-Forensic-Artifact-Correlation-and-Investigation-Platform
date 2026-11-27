@@ -22,19 +22,48 @@ import {
 import {
   createCase,
   loadSyntheticCase,
+  loadSyntheticCase002,
   fetchEvidence,
   fetchLeads,
   fetchOrchestratorResults,
-  fetchAuditEvents
+  fetchAuditEvents,
+  fetchCaseReport
 } from '../services/api';
 
-export default function CaseDashboard({ cases, activeCase, onSelectCase, onCaseCreated, onRefreshData }) {
+export default function CaseDashboard({ cases, activeCase, onSelectCase, onCaseCreated, onRefreshData, onNavigateTab }) {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [caseNumber, setCaseNumber] = useState('');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [isCreating, setIsCreating] = useState(false);
   const [isQuickLoading, setIsQuickLoading] = useState(false);
+  const [reportData, setReportData] = useState(null);
+  const [isGeneratingReport, setIsGeneratingReport] = useState(false);
+
+  const handleGenerateReport = async () => {
+    if (!activeCase?.id) return;
+    setIsGeneratingReport(true);
+    try {
+      const rep = await fetchCaseReport(activeCase.id);
+      setReportData(rep);
+    } catch (err) {
+      alert(`Report generation failed: ${err.message}`);
+    } finally {
+      setIsGeneratingReport(false);
+    }
+  };
+
+  const handleQuickLoadSyntheticCase002 = async () => {
+    setIsQuickLoading(true);
+    try {
+      const syntheticCase = await loadSyntheticCase002();
+      onCaseCreated(syntheticCase);
+    } catch (err) {
+      alert(`Error loading Case 002: ${err.message}`);
+    } finally {
+      setIsQuickLoading(false);
+    }
+  };
 
   // Dynamic Case Analytics State
   const [metrics, setMetrics] = useState({
@@ -164,21 +193,41 @@ export default function CaseDashboard({ cases, activeCase, onSelectCase, onCaseC
             </p>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-3 shrink-0 flex-wrap">
             <button
               onClick={handleQuickLoadSyntheticCase}
               disabled={isQuickLoading}
-              className="flex items-center space-x-2 text-xs font-mono font-semibold bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-700/60 px-4 py-2.5 rounded-lg transition shadow-md"
+              className="flex items-center space-x-1.5 text-xs font-mono font-semibold bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-700/60 px-3 py-2 rounded-lg transition shadow-md"
             >
-              <Sparkles className="w-4 h-4 text-emerald-400" />
-              <span>{isQuickLoading ? 'Initializing Case 001...' : 'Load Synthetic Case 001'}</span>
+              <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+              <span>{isQuickLoading ? 'Loading...' : 'Load Case 001'}</span>
             </button>
 
             <button
-              onClick={() => setShowCreateModal(true)}
-              className="flex items-center space-x-2 text-xs font-mono font-semibold bg-cyan-600 hover:bg-cyan-500 text-slate-950 px-4 py-2.5 rounded-lg transition shadow-cyan-600/20 shadow-md"
+              onClick={handleQuickLoadSyntheticCase002}
+              disabled={isQuickLoading}
+              className="flex items-center space-x-1.5 text-xs font-mono font-semibold bg-blue-950/80 hover:bg-blue-900 text-blue-300 border border-blue-700/60 px-3 py-2 rounded-lg transition shadow-md"
             >
-              <FolderPlus className="w-4 h-4" />
+              <ShieldAlert className="w-3.5 h-3.5 text-blue-400" />
+              <span>{isQuickLoading ? 'Loading...' : 'Load Case 002 (Citadel)'}</span>
+            </button>
+
+            {activeCase?.id && (
+              <button
+                onClick={handleGenerateReport}
+                disabled={isGeneratingReport}
+                className="flex items-center space-x-1.5 text-xs font-mono font-semibold bg-purple-950/80 hover:bg-purple-900 text-purple-300 border border-purple-700/60 px-3 py-2 rounded-lg transition shadow-md"
+              >
+                <FileText className="w-3.5 h-3.5 text-purple-400" />
+                <span>{isGeneratingReport ? 'Generating Report...' : 'Investigation Report'}</span>
+              </button>
+            )}
+
+            <button
+              onClick={() => setShowCreateModal(true)}
+              className="flex items-center space-x-1.5 text-xs font-mono font-semibold bg-cyan-600 hover:bg-cyan-500 text-slate-950 px-3 py-2 rounded-lg transition shadow-cyan-600/20 shadow-md"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
               <span>New Case</span>
             </button>
           </div>
@@ -219,7 +268,10 @@ export default function CaseDashboard({ cases, activeCase, onSelectCase, onCaseC
 
           {/* 7 Core Metric Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 font-mono">
-            <div className="bg-slate-950/80 border border-slate-800 p-3 rounded-lg flex flex-col justify-between">
+            <button
+              onClick={() => onNavigateTab && onNavigateTab('evidence')}
+              className="bg-slate-950/80 border border-slate-800 hover:border-cyan-500/50 p-3 rounded-lg flex flex-col justify-between text-left transition"
+            >
               <div className="flex items-center justify-between text-slate-400 text-[11px]">
                 <span>Evidence</span>
                 <FileText className="w-3.5 h-3.5 text-cyan-400" />
@@ -227,10 +279,13 @@ export default function CaseDashboard({ cases, activeCase, onSelectCase, onCaseC
               <div className="text-xl font-bold text-slate-100 mt-2">
                 {metrics.loading ? '...' : (evidenceCount !== null ? evidenceCount : '--')}
               </div>
-              <span className="text-[10px] text-slate-500 mt-1">Ingested Items</span>
-            </div>
+              <span className="text-[10px] text-slate-500 mt-1">Ingested Items ➔</span>
+            </button>
 
-            <div className="bg-slate-950/80 border border-slate-800 p-3 rounded-lg flex flex-col justify-between">
+            <button
+              onClick={() => onNavigateTab && onNavigateTab('findings')}
+              className="bg-slate-950/80 border border-slate-800 hover:border-blue-500/50 p-3 rounded-lg flex flex-col justify-between text-left transition"
+            >
               <div className="flex items-center justify-between text-slate-400 text-[11px]">
                 <span>Findings</span>
                 <Activity className="w-3.5 h-3.5 text-blue-400" />
@@ -238,10 +293,13 @@ export default function CaseDashboard({ cases, activeCase, onSelectCase, onCaseC
               <div className="text-xl font-bold text-slate-100 mt-2">
                 {metrics.loading ? '...' : (findingsCount !== null ? findingsCount : '--')}
               </div>
-              <span className="text-[10px] text-slate-500 mt-1">Extracted Insights</span>
-            </div>
+              <span className="text-[10px] text-slate-500 mt-1">Extracted Insights ➔</span>
+            </button>
 
-            <div className="bg-slate-950/80 border border-slate-800 p-3 rounded-lg flex flex-col justify-between">
+            <button
+              onClick={() => onNavigateTab && onNavigateTab('graph')}
+              className="bg-slate-950/80 border border-slate-800 hover:border-purple-500/50 p-3 rounded-lg flex flex-col justify-between text-left transition"
+            >
               <div className="flex items-center justify-between text-slate-400 text-[11px]">
                 <span>Entities</span>
                 <Layers className="w-3.5 h-3.5 text-purple-400" />
@@ -249,10 +307,13 @@ export default function CaseDashboard({ cases, activeCase, onSelectCase, onCaseC
               <div className="text-xl font-bold text-slate-100 mt-2">
                 {metrics.loading ? '...' : (nodesCount !== null ? nodesCount : '--')}
               </div>
-              <span className="text-[10px] text-slate-500 mt-1">Canonical Nodes</span>
-            </div>
+              <span className="text-[10px] text-slate-500 mt-1">Canonical Nodes ➔</span>
+            </button>
 
-            <div className="bg-slate-950/80 border border-slate-800 p-3 rounded-lg flex flex-col justify-between">
+            <button
+              onClick={() => onNavigateTab && onNavigateTab('graph')}
+              className="bg-slate-950/80 border border-slate-800 hover:border-emerald-500/50 p-3 rounded-lg flex flex-col justify-between text-left transition"
+            >
               <div className="flex items-center justify-between text-slate-400 text-[11px]">
                 <span>Relationships</span>
                 <GitMerge className="w-3.5 h-3.5 text-emerald-400" />
@@ -260,10 +321,13 @@ export default function CaseDashboard({ cases, activeCase, onSelectCase, onCaseC
               <div className="text-xl font-bold text-slate-100 mt-2">
                 {metrics.loading ? '...' : (edgesCount !== null ? edgesCount : '--')}
               </div>
-              <span className="text-[10px] text-slate-500 mt-1">Correlated Edges</span>
-            </div>
+              <span className="text-[10px] text-slate-500 mt-1">Correlated Edges ➔</span>
+            </button>
 
-            <div className="bg-slate-950/80 border border-slate-800 p-3 rounded-lg flex flex-col justify-between">
+            <button
+              onClick={() => onNavigateTab && onNavigateTab('timeline')}
+              className="bg-slate-950/80 border border-slate-800 hover:border-amber-500/50 p-3 rounded-lg flex flex-col justify-between text-left transition"
+            >
               <div className="flex items-center justify-between text-slate-400 text-[11px]">
                 <span>Timeline</span>
                 <Clock className="w-3.5 h-3.5 text-amber-400" />
@@ -271,10 +335,13 @@ export default function CaseDashboard({ cases, activeCase, onSelectCase, onCaseC
               <div className="text-xl font-bold text-slate-100 mt-2">
                 {metrics.loading ? '...' : (timelineCount !== null ? timelineCount : '--')}
               </div>
-              <span className="text-[10px] text-slate-500 mt-1">Chronological Events</span>
-            </div>
+              <span className="text-[10px] text-slate-500 mt-1">Chronological Events ➔</span>
+            </button>
 
-            <div className="bg-slate-950/80 border border-slate-800 p-3 rounded-lg flex flex-col justify-between">
+            <button
+              onClick={() => onNavigateTab && onNavigateTab('leads')}
+              className="bg-slate-950/80 border border-slate-800 hover:border-indigo-500/50 p-3 rounded-lg flex flex-col justify-between text-left transition"
+            >
               <div className="flex items-center justify-between text-slate-400 text-[11px]">
                 <span>Leads</span>
                 <CheckSquare className="w-3.5 h-3.5 text-indigo-400" />
@@ -282,10 +349,13 @@ export default function CaseDashboard({ cases, activeCase, onSelectCase, onCaseC
               <div className="text-xl font-bold text-slate-100 mt-2">
                 {metrics.loading ? '...' : (leadsCount !== null ? leadsCount : '--')}
               </div>
-              <span className="text-[10px] text-slate-500 mt-1">Candidate Actions</span>
-            </div>
+              <span className="text-[10px] text-slate-500 mt-1">Candidate Actions ➔</span>
+            </button>
 
-            <div className="bg-slate-950/80 border border-slate-800 p-3 rounded-lg flex flex-col justify-between">
+            <button
+              onClick={() => onNavigateTab && onNavigateTab('audit')}
+              className="bg-slate-950/80 border border-slate-800 hover:border-cyan-500/50 p-3 rounded-lg flex flex-col justify-between text-left transition"
+            >
               <div className="flex items-center justify-between text-slate-400 text-[11px]">
                 <span>Audit Log</span>
                 <Lock className="w-3.5 h-3.5 text-cyan-400" />
@@ -293,8 +363,8 @@ export default function CaseDashboard({ cases, activeCase, onSelectCase, onCaseC
               <div className="text-xl font-bold text-slate-100 mt-2">
                 {metrics.loading ? '...' : (auditCount !== null ? auditCount : '--')}
               </div>
-              <span className="text-[10px] text-slate-500 mt-1">System Records</span>
-            </div>
+              <span className="text-[10px] text-slate-500 mt-1">System Records ➔</span>
+            </button>
           </div>
         </div>
       )}
@@ -556,6 +626,102 @@ export default function CaseDashboard({ cases, activeCase, onSelectCase, onCaseC
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================
+          6. FORENSIC INVESTIGATION REPORT MODAL
+      ========================================================= */}
+      {reportData && (
+        <div className="fixed inset-0 bg-slate-950/85 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-xl max-w-4xl w-full p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto font-mono text-xs">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center space-x-2">
+                <FileText className="w-5 h-5 text-cyan-400" />
+                <h3 className="text-base font-bold text-slate-100">
+                  Forensic Investigation Report: {reportData.case?.case_number}
+                </h3>
+              </div>
+              <button
+                onClick={() => setReportData(null)}
+                className="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-xs"
+              >
+                Close Report
+              </button>
+            </div>
+
+            <div className="bg-slate-950 p-4 rounded-lg border border-slate-800 space-y-2">
+              <div className="flex justify-between items-center text-[11px]">
+                <span className="text-cyan-400 font-bold">REPORT ID: {reportData.report_id}</span>
+                <span className="text-slate-400">Generated: {reportData.generated_at}</span>
+              </div>
+              <div className="text-sm font-bold text-slate-100">{reportData.case?.title}</div>
+              <p className="text-slate-400 font-sans text-xs">{reportData.case?.description}</p>
+            </div>
+
+            {/* Audit Verification Block */}
+            <div className={`p-3 rounded-lg border ${reportData.audit_verification?.verified ? 'bg-emerald-950/40 border-emerald-800 text-emerald-300' : 'bg-rose-950/40 border-rose-800 text-rose-300'}`}>
+              <div className="font-bold flex items-center justify-between">
+                <span>AUDIT CHAIN INTEGRITY: {reportData.audit_verification?.verified ? 'VERIFIED (IMMUTABLE)' : 'INTEGRITY MISMATCH'}</span>
+                <span>Records Verified: {reportData.audit_verification?.verified_count ?? 0}</span>
+              </div>
+              <p className="text-[11px] font-sans opacity-90 mt-1">{reportData.audit_verification?.message}</p>
+            </div>
+
+            {/* Evidence Inventory */}
+            <div className="space-y-2">
+              <h4 className="text-slate-300 font-bold uppercase text-[11px] border-b border-slate-800 pb-1">
+                Evidence Artifact Inventory ({reportData.evidence_inventory?.length ?? 0} Artifacts)
+              </h4>
+              <div className="space-y-1.5">
+                {reportData.evidence_inventory?.map((ev) => (
+                  <div key={ev.id} className="bg-slate-950 p-2.5 rounded border border-slate-800 flex justify-between items-center text-[11px]">
+                    <div>
+                      <span className="font-bold text-slate-200">{ev.file_name}</span>
+                      <span className="text-slate-500 ml-2">({ev.file_type})</span>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-emerald-400 font-mono text-[10px]">SHA-256: {ev.hash_sha256?.slice(0, 24)}...</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Investigative Leads */}
+            <div className="space-y-2">
+              <h4 className="text-slate-300 font-bold uppercase text-[11px] border-b border-slate-800 pb-1">
+                Candidate Leads & Officer Decisions ({reportData.investigative_leads?.length ?? 0} Leads)
+              </h4>
+              <div className="space-y-2">
+                {reportData.investigative_leads?.map((lead) => (
+                  <div key={lead.lead_id} className="bg-slate-950 p-3 rounded border border-slate-800 space-y-1">
+                    <div className="flex justify-between items-center">
+                      <span className="font-bold text-cyan-300">{lead.title}</span>
+                      <span className="px-2 py-0.5 rounded text-[10px] bg-slate-900 border border-slate-700 text-slate-300">
+                        {lead.status}
+                      </span>
+                    </div>
+                    <p className="text-slate-400 font-sans text-xs">{lead.summary}</p>
+                    {lead.review_notes && (
+                      <div className="text-[10px] text-amber-300 pt-1">
+                        Officer Notes: {lead.review_notes} ({lead.reviewed_by})
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-800 flex justify-end">
+              <button
+                onClick={() => setReportData(null)}
+                className="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-bold rounded-lg"
+              >
+                Close Report View
+              </button>
+            </div>
           </div>
         </div>
       )}

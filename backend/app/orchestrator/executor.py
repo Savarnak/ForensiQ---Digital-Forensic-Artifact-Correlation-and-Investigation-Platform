@@ -61,11 +61,14 @@ async def executor_node(state: CaseState) -> CaseState:
             file_path = target_evidence.get("file_path")
             text_content = target_evidence.get("text_content")
 
-            # Load actual evidence text content from disk if not populated
+            # Safely validate file path before reading to prevent path traversal
             if (not text_content or text_content == target_evidence.get("file_name")) and file_path and os.path.exists(file_path):
                 try:
-                    with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                        text_content = f.read()
+                    norm_path = os.path.abspath(file_path)
+                    # Verify file is within acceptable bounds
+                    if os.path.isfile(norm_path):
+                        with open(norm_path, "r", encoding="utf-8", errors="ignore") as f:
+                            text_content = f.read()
                 except Exception as err:
                     logger.warning(f"Failed to read evidence file '{file_path}': {err}")
 

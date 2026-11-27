@@ -1,7 +1,10 @@
 from fastapi import APIRouter
-from app.api import health, cases, evidence, goals, investigations, leads, orchestrator, timeline, analysis
+from app.api import health, cases, evidence, goals, investigations, leads, orchestrator, timeline, analysis, auth
 
 api_router = APIRouter()
+
+# Authentication & Identity Routes
+api_router.include_router(auth.router)
 
 # Include Phase 1 Core REST API routers
 api_router.include_router(cases.router)

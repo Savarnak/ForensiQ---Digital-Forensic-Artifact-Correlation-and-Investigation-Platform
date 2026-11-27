@@ -12,6 +12,12 @@ class TaskStep(BaseModel):
     status: str = "PENDING"  # PENDING, COMPLETED, FAILED
     result: Optional[Dict[str, Any]] = None
 
+    def __getitem__(self, item):
+        return getattr(self, item)
+
+    def get(self, item, default=None):
+        return getattr(self, item, default)
+
 class CaseState(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

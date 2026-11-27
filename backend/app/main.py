@@ -22,17 +22,27 @@ async def lifespan(app: FastAPI):
     logger.info("Shutting down ARGUS Backend Services...")
     await neo4j_client.close()
 
+# Configure documentation availability based on environment & setting
+docs_url = "/api/docs" if (settings.ENABLE_DOCS and settings.ENV != "production") else None
+redoc_url = "/api/redoc" if (settings.ENABLE_DOCS and settings.ENV != "production") else None
+openapi_url = "/api/openapi.json" if (settings.ENABLE_DOCS and settings.ENV != "production") else None
+
 app = FastAPI(
     title=settings.PROJECT_NAME,
-    openapi_url="/api/openapi.json",
-    docs_url="/api/docs",
+    openapi_url=openapi_url,
+    docs_url=docs_url,
+    redoc_url=redoc_url,
     lifespan=lifespan
 )
 
+cors_origins = settings.get_cors_origins()
+# If origins contains "*", allow_credentials cannot be True per CORS RFC
+allow_credentials = "*" not in cors_origins
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=cors_origins,
+    allow_credentials=allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
 )

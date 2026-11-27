@@ -5,26 +5,35 @@ from typing import List, Dict, Any, Optional
 import os
 
 from app.core.database import get_db
+from app.core.auth import get_current_user
+from app.models.user import User
 from app.models.case import Case
 from app.models.evidence import Evidence
 from app.models.finding import Finding
 from app.evidence.timeline_engine import TimelineEngine
+from app.services.authorization_service import AuthorizationService
 from app.core.logging import logger
 
 router = APIRouter(prefix="/cases", tags=["Timeline Engine"])
 
 @router.get("/{case_id}/timeline")
-async def get_case_timeline(case_id: str, db: AsyncSession = Depends(get_db)):
+async def get_case_timeline(
+    case_id: str,
+    current_user: Optional[User] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
     """
     GET /api/cases/{case_id}/timeline
-    Returns a chronological investigation timeline merging chats, calls, GPS, images, metadata, and reports,
-    along with detected temporal overlaps, suspicious gaps, conflicting timestamps, and event explanations.
+    Returns a chronological investigation timeline for an authorized case.
     """
-    # 1. Fetch Case
-    case_res = await db.execute(select(Case).filter(Case.id == case_id))
-    case_obj = case_res.scalars().first()
-    if not case_obj:
-        raise HTTPException(status_code=404, detail="Target case not found.")
+    if current_user:
+        case_obj = await AuthorizationService.get_authorized_case(db=db, case_id=case_id, user=current_user)
+    else:
+        # 1. Fetch Case
+        case_res = await db.execute(select(Case).filter(Case.id == case_id))
+        case_obj = case_res.scalars().first()
+        if not case_obj:
+            raise HTTPException(status_code=404, detail="Target case not found.")
 
     # 2. Fetch Evidence
     ev_res = await db.execute(select(Evidence).filter(Evidence.case_id == case_id))

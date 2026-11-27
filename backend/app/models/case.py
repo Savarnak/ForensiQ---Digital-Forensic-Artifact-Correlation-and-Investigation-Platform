@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Text, DateTime, Enum
+from sqlalchemy import Column, String, Text, DateTime, Enum, ForeignKey
 from sqlalchemy.orm import relationship
 from datetime import datetime
 import uuid
@@ -18,10 +18,17 @@ class Case(Base):
     title = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
     status = Column(Enum(CaseStatus), default=CaseStatus.ACTIVE, nullable=False)
+
+    # Ownership and Assignment fields
+    created_by_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    assigned_investigator_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
     # Relationships
+    created_by = relationship("User", foreign_keys=[created_by_id])
+    assigned_investigator = relationship("User", foreign_keys=[assigned_investigator_id])
     evidence_items = relationship("Evidence", back_populates="case", cascade="all, delete-orphan")
     goals = relationship("InvestigationGoal", back_populates="case", cascade="all, delete-orphan")
     findings = relationship("Finding", back_populates="case", cascade="all, delete-orphan")

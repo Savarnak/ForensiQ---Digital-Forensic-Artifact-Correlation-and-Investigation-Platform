@@ -1,14 +1,13 @@
 from app.orchestrator.state import CaseState
-from app.orchestrator.planner import (
-    understand_goal_node,
-    inspect_evidence_node,
-    plan_tasks_node,
-    evaluate_findings_node,
-    plan_additional_tasks_node
+from app.agents.investigation_agents import (
+    PlannerAgent,
+    EvidenceAnalysisAgent,
+    EntityExtractionAgent,
+    TimelineReconstructionAgent,
+    CorrelationAgent,
+    AnomalyDetectionAgent,
+    LeadGenerationAgent
 )
-from app.orchestrator.executor import executor_node, store_findings_node
-from app.orchestrator.correlator import correlator_node
-from app.orchestrator.lead_generator import lead_generator_node, human_review_node
 from app.core.logging import logger
 
 try:
@@ -19,91 +18,170 @@ except ImportError:
     END = None
     HAS_LANGGRAPH = False
 
-class FallbackGraph:
-    """Deterministic fallback pipeline executing the exact LangGraph state machine loop."""
-    async def ainvoke(self, input_state_dict: dict) -> dict:
-        state = CaseState(**input_state_dict)
+# =========================================================================
+# DYNAMIC AGENTIC LOOP NODE DEFINITIONS (PLAN->ACT->OBSERVE->EVALUATE->REPLAN)
+# =========================================================================
 
-        # 1. Understand Goal
-        state = await understand_goal_node(state)
-        # 2. Inspect Evidence
-        state = await inspect_evidence_node(state)
-        # 3. Plan Tasks & Match Tools
-        state = await plan_tasks_node(state)
-        
-        # 4. Execute & Store Loop with Evaluation
-        while True:
-            state = await executor_node(state)
-            state = await store_findings_node(state)
-            state = await evaluate_findings_node(state)
+async def plan_investigation_node(state: CaseState) -> CaseState:
+    """PLAN: Analyze objective and decompose initial tasks."""
+    state = await PlannerAgent.understand_objective(state)
+    state = await PlannerAgent.plan_initial_tasks(state)
+    return state
 
-            if state.needs_additional_investigation and state.iteration_count < state.max_iterations:
-                state = await plan_additional_tasks_node(state)
-            else:
-                break
+async def execute_evidence_analysis_node(state: CaseState) -> CaseState:
+    """ACT: Execute forensic tools on evidence."""
+    state = await EvidenceAnalysisAgent.execute_tasks(state)
+    return state
 
-        # 5. Correlate Findings & Knowledge Graph Construction
-        state = await correlator_node(state)
-        # 6. Generate Candidate Leads
-        state = await lead_generator_node(state)
-        # 7. Human Review Preparation
-        state = await human_review_node(state)
+async def extract_entities_node(state: CaseState) -> CaseState:
+    """OBSERVE: Extract and resolve canonical entities."""
+    state = await EntityExtractionAgent.extract_and_resolve(state)
+    return state
 
-        return state.model_dump() if hasattr(state, "model_dump") else state.dict()
+async def reconstruct_timeline_node(state: CaseState) -> CaseState:
+    """OBSERVE: Chronologically sequence extracted temporal markers."""
+    state = await TimelineReconstructionAgent.reconstruct_timeline(state)
+    return state
+
+async def correlate_findings_node(state: CaseState) -> CaseState:
+    """REASON: Connect cross-source relationships into knowledge graph."""
+    state = await CorrelationAgent.correlate(state)
+    return state
+
+async def detect_anomalies_node(state: CaseState) -> CaseState:
+    """EVALUATE: Identify evidence gaps and contradictions."""
+    state = await AnomalyDetectionAgent.detect_anomalies(state)
+    state.iteration_count += 1
+
+    # Assess if additional investigative cycle is justified
+    unprocessed_text = any(
+        len(f.get("content", {}).get("extracted_text", "")) > 20
+        for f in state.raw_findings
+        if f.get("finding_type") in ("OCR_TEXT", "TEXT")
+    )
+    has_timeline_task = any(t.tool_name == "TimelineExtractor" for t in state.tasks)
+
+    # Dynamic replanning trigger
+    if unprocessed_text and not has_timeline_task and state.iteration_count < state.max_iterations:
+        state.needs_additional_investigation = True
+        log_msg = f"[Dynamic Loop] Replanning triggered: Evidence gaps justify iteration {state.iteration_count + 1}."
+        state.execution_logs.append(log_msg)
+    else:
+        state.needs_additional_investigation = False
+        state.execution_logs.append("[Dynamic Loop] Evidence evaluation sufficient. Proceeding to lead generation.")
+    return state
+
+async def replan_investigation_node(state: CaseState) -> CaseState:
+    """REPLAN: Generate follow-up targeted tasks for unaddressed evidence."""
+    from app.tools.registry import tool_registry, TaskStep
+    logger.info(f"[Planner Agent] Dynamic replanning follow-up tasks for iteration {state.iteration_count}.")
+
+    timeline_tools = tool_registry.find_by_capability("timeline_extraction")
+    existing_keys = set((t.tool_name, t.evidence_id) for t in state.tasks)
+    task_counter = len(state.tasks) + 1
+
+    for tool in timeline_tools:
+        for ev in state.evidence_items:
+            key = (tool.name, ev.get("id"))
+            if key not in existing_keys:
+                existing_keys.add(key)
+                state.tasks.append(TaskStep(
+                    task_id=f"TASK-{task_counter:03d}",
+                    tool_name=tool.name,
+                    objective=f"Extract chronological events from '{ev.get('file_name', 'evidence')}'",
+                    evidence_id=ev.get("id"),
+                    file_name=ev.get("file_name")
+                ))
+                task_counter += 1
+    state.execution_logs.append(f"[Planner Agent] Formulated follow-up iteration tasks.")
+    return state
+
+async def generate_leads_node(state: CaseState) -> CaseState:
+    """VERIFY & LEAD GENERATION: Produce evidence-backed hypotheses."""
+    state = await LeadGenerationAgent.generate_leads(state)
+    return state
+
+async def prepare_human_review_node(state: CaseState) -> CaseState:
+    """COMPLETE: Prepare human-in-the-loop review board summary."""
+    summary = (
+        f"Investigation run completed for Case {state.case_number}. "
+        f"Generated {len(state.proposed_leads)} candidate leads, "
+        f"{len(state.knowledge_graph_nodes)} graph nodes, and "
+        f"{len(state.timeline_events)} timeline events for investigator review."
+    )
+    state.investigation_summary = summary
+    state.execution_logs.append(f"[Orchestrator] {summary}")
+    state.audit_events.append({
+        "event_type": "HUMAN_REVIEW_PREPARED",
+        "actor": "ARGUS_LANGGRAPH_ORCHESTRATOR",
+        "details": {
+            "leads_count": len(state.proposed_leads),
+            "iterations": state.iteration_count
+        }
+    })
+    state.audit_events.append({
+        "event_type": "HUMAN_REVIEW_FLAGGED",
+        "actor": "ARGUS_LANGGRAPH_ORCHESTRATOR",
+        "details": {
+            "leads_count": len(state.proposed_leads)
+        }
+    })
+    return state
 
 def should_continue(state: CaseState) -> str:
-    """Conditional edge decision function for LangGraph state machine."""
+    """Conditional routing edge."""
     if state.needs_additional_investigation and state.iteration_count < state.max_iterations:
-        return "plan_additional_tasks"
-    return "correlate_findings"
+        return "replan_investigation"
+    return "generate_leads"
+
+# =========================================================================
+# STATEGRAPH BUILDER
+# =========================================================================
 
 def build_investigation_graph():
-    """Builds the full LangGraph state machine pipeline for ARGUS investigation orchestration."""
+    """Compiles the genuine LangGraph StateGraph agentic orchestrator."""
     if not HAS_LANGGRAPH:
-        logger.info("LangGraph package not installed. Using deterministic state machine fallback.")
-        return FallbackGraph()
+        raise RuntimeError("LangGraph is required for Phase 3 genuine agentic orchestration.")
 
     builder = StateGraph(CaseState)
 
-    # Add Nodes
-    builder.add_node("understand_goal", understand_goal_node)
-    builder.add_node("inspect_evidence", inspect_evidence_node)
-    builder.add_node("plan_tasks", plan_tasks_node)
-    builder.add_node("execute_tasks", executor_node)
-    builder.add_node("store_findings", store_findings_node)
-    builder.add_node("evaluate_findings", evaluate_findings_node)
-    builder.add_node("plan_additional_tasks", plan_additional_tasks_node)
-    builder.add_node("correlate_findings", correlator_node)
-    builder.add_node("generate_leads", lead_generator_node)
-    builder.add_node("human_review", human_review_node)
+    # Register Nodes
+    builder.add_node("plan_investigation", plan_investigation_node)
+    builder.add_node("execute_evidence_analysis", execute_evidence_analysis_node)
+    builder.add_node("extract_entities", extract_entities_node)
+    builder.add_node("reconstruct_timeline", reconstruct_timeline_node)
+    builder.add_node("correlate_findings", correlate_findings_node)
+    builder.add_node("detect_anomalies", detect_anomalies_node)
+    builder.add_node("replan_investigation", replan_investigation_node)
+    builder.add_node("generate_leads", generate_leads_node)
+    builder.add_node("prepare_human_review", prepare_human_review_node)
 
     # Set Entry Point
-    builder.set_entry_point("understand_goal")
+    builder.set_entry_point("plan_investigation")
 
-    # Add Linear Edges
-    builder.add_edge("understand_goal", "inspect_evidence")
-    builder.add_edge("inspect_evidence", "plan_tasks")
-    builder.add_edge("plan_tasks", "execute_tasks")
-    builder.add_edge("execute_tasks", "store_findings")
-    builder.add_edge("store_findings", "evaluate_findings")
+    # Workflow Edges: PLAN -> ACT -> OBSERVE (Entities -> Timeline) -> REASON (Correlate) -> EVALUATE (Anomalies)
+    builder.add_edge("plan_investigation", "execute_evidence_analysis")
+    builder.add_edge("execute_evidence_analysis", "extract_entities")
+    builder.add_edge("extract_entities", "reconstruct_timeline")
+    builder.add_edge("reconstruct_timeline", "correlate_findings")
+    builder.add_edge("correlate_findings", "detect_anomalies")
 
-    # Add Conditional Edge for Iterative Evaluation Loop
+    # Dynamic Evaluation Edge: REPLAN or VERIFY/LEADS
     builder.add_conditional_edges(
-        "evaluate_findings",
+        "detect_anomalies",
         should_continue,
         {
-            "plan_additional_tasks": "plan_additional_tasks",
-            "correlate_findings": "correlate_findings"
+            "replan_investigation": "replan_investigation",
+            "generate_leads": "generate_leads"
         }
     )
 
-    builder.add_edge("plan_additional_tasks", "execute_tasks")
-    builder.add_edge("correlate_findings", "generate_leads")
-    builder.add_edge("generate_leads", "human_review")
-    builder.add_edge("human_review", END)
+    builder.add_edge("replan_investigation", "execute_evidence_analysis")
+    builder.add_edge("generate_leads", "prepare_human_review")
+    builder.add_edge("prepare_human_review", END)
 
-    graph = builder.compile()
-    logger.info("LangGraph Brain Orchestrator state machine compiled successfully.")
-    return graph
+    compiled = builder.compile()
+    logger.info("Compiled genuine LangGraph Multi-Agent Investigation StateGraph.")
+    return compiled
 
 investigation_graph = build_investigation_graph()

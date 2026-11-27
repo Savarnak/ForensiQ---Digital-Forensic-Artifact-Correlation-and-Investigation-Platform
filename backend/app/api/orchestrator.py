@@ -1,8 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import delete
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from datetime import datetime
 import uuid
 import json
@@ -15,21 +15,41 @@ from app.models.lead import Lead, LeadStatus
 from app.models.run import InvestigationRun
 from app.models.task import InvestigationTask
 from app.models.audit import AuditEvent
+from app.services.audit_service import AuditService
+from app.services.authorization_service import AuthorizationService
+from app.core.auth import get_current_user
+from app.models.user import User
 from app.models.entity import Entity
 from app.models.relationship import Relationship
 from app.orchestrator.state import CaseState
 from app.orchestrator.brain_graph import investigation_graph
 from app.core.logging import logger
+from app.core.rate_limiter import check_rate_limit
 
 router = APIRouter(prefix="/orchestrator", tags=["Investigation Brain Orchestrator"])
 
 @router.post("/run/{case_id}")
-async def run_investigation(case_id: str, db: AsyncSession = Depends(get_db)):
-    # 1. Fetch Case
-    case_res = await db.execute(select(Case).filter(Case.id == case_id))
-    case_obj = case_res.scalars().first()
-    if not case_obj:
-        raise HTTPException(status_code=404, detail="Case not found.")
+async def run_investigation(
+    case_id: str,
+    request: Request,
+    current_user: Optional[User] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    check_rate_limit(request, scope="orchestrator:run", max_requests=20, window_seconds=60)
+    # 0. Authorization check
+    if current_user:
+        case_obj = await AuthorizationService.get_authorized_case(
+            db=db,
+            case_id=case_id,
+            user=current_user,
+            require_investigator_ownership=True
+        )
+    else:
+        # 1. Fetch Case
+        case_res = await db.execute(select(Case).filter(Case.id == case_id))
+        case_obj = case_res.scalars().first()
+        if not case_obj:
+            raise HTTPException(status_code=404, detail="Case not found.")
 
     # 2. Fetch Evidence
     ev_res = await db.execute(select(Evidence).filter(Evidence.case_id == case_id))
@@ -209,16 +229,16 @@ async def run_investigation(case_id: str, db: AsyncSession = Depends(get_db)):
     investigation_run_db.summary = final_state_dict.get("investigation_summary") or f"Completed investigation run for Case {case_obj.case_number}"
     investigation_run_db.completed_at = datetime.utcnow()
 
-    # 10. Persist Audit Events
+    # 10. Persist Chained Audit Events
     audit_events_list = final_state_dict.get("audit_events", [])
     for ae in audit_events_list:
-        audit_db = AuditEvent(
+        await AuditService.record_event(
+            db=db,
             case_id=case_id,
             event_type=ae.get("event_type", "ORCHESTRATION_EVENT"),
             actor=ae.get("actor", "ARGUS_LANGGRAPH_BRAIN"),
             details=ae.get("details", {})
         )
-        db.add(audit_db)
 
     await db.commit()
 
