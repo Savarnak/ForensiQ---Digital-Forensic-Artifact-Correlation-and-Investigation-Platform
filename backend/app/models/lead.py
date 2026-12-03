@@ -32,6 +32,7 @@ class Lead(Base):
     reasoning_factors = Column(JSON, default=list, nullable=False)
     reasoning_chain = Column(JSON, default=list, nullable=False)
     next_recommended_actions = Column(JSON, default=list, nullable=False)
+    analysis_details = Column(JSON, default=dict, nullable=True)
     disclaimer = Column(Text, default=LEAD_DISCLAIMER_TEXT, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     reviewed_at = Column(DateTime, nullable=True)

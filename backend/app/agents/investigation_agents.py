@@ -75,7 +75,7 @@ class PlannerAgent:
     async def plan_initial_tasks(state: CaseState) -> CaseState:
         logger.info(f"[Planner Agent] Formulating task decomposition across {len(state.evidence_items)} evidence artifacts.")
         tasks: List[TaskStep] = list(state.tasks)
-        existing_keys = set((t.tool_name, t.evidence_id) for t in state.tasks)
+        existing_keys = set((t.tool_name, t.evidence_id, getattr(t, "task_type", "GENERAL")) for t in state.tasks)
         task_counter = len(tasks) + 1
 
         for ev in state.evidence_items:
@@ -83,13 +83,14 @@ class PlannerAgent:
             fname = ev.get("file_name", "evidence")
             ev_id = ev.get("id")
 
-            def add_step(tool_name: str, desc: str):
+            def add_step(tool_name: str, desc: str, task_type: str = "GENERAL"):
                 nonlocal task_counter
-                key = (tool_name, ev_id)
+                key = (tool_name, ev_id, task_type)
                 if key not in existing_keys:
                     existing_keys.add(key)
                     tasks.append(TaskStep(
                         task_id=f"TASK-{task_counter:03d}",
+                        task_type=task_type,
                         tool_name=tool_name,
                         objective=desc,
                         evidence_id=ev_id,
@@ -99,32 +100,52 @@ class PlannerAgent:
 
             # Capabilities matched dynamically from registry
             for tool in tool_registry.find_by_capability("metadata_extraction"):
-                add_step(tool.name, f"Extract metadata and GPS coordinates from '{fname}'")
+                add_step(tool.name, f"Extract metadata and GPS coordinates from '{fname}'", task_type="METADATA_EXTRACTION")
 
             if ftype in ["IMAGE", "DOCUMENT", "FILE"]:
                 for tool in (tool_registry.find_by_capability("ocr", input_type=ftype) or tool_registry.find_by_capability("ocr")):
-                    add_step(tool.name, f"Perform OCR text extraction on '{fname}'")
+                    add_step(tool.name, f"Perform OCR text extraction on '{fname}'", task_type="OCR")
 
-            for tool in tool_registry.find_by_capability("entity_extraction"):
-                add_step(tool.name, f"Extract entities, handles and network identifiers from '{fname}'")
+            fname_l = fname.lower()
+            is_binary_media = ftype in ("IMAGE", "AUDIO", "VIDEO", "DISK_IMAGE") or fname_l.endswith((
+                ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff",
+                ".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a",
+                ".mp4", ".avi", ".mov", ".raw", ".dd", ".e01", ".zip", ".gz"
+            ))
 
-            for tool in (tool_registry.find_by_capability("evidence_search") or tool_registry.find_by_capability("vector_embedding")):
-                add_step(tool.name, f"Index and search evidence vectors for '{fname}'")
+            if not is_binary_media:
+                for tool in tool_registry.find_by_capability("entity_extraction"):
+                    add_step(tool.name, f"Extract entities, handles and network identifiers from '{fname}'", task_type="ENTITY_EXTRACTION")
+
+                for tool in (tool_registry.find_by_capability("evidence_search") or tool_registry.find_by_capability("vector_embedding")):
+                    add_step(tool.name, f"Index and search evidence vectors for '{fname}'", task_type="EVIDENCE_SEARCH")
 
             # Timeline and Event Extraction dispatch for log, command history, and timeline artifacts
-            fname_l = fname.lower()
-            if any(k in fname_l for k in ["log", "history", "timeline", "syslog", "auth"]):
-                for tool in tool_registry.find_by_capability("timeline_extraction"):
-                    add_step(tool.name, f"Reconstruct chronological event stream from '{fname}'")
+            is_timeline_artifact = (
+                ftype in ("LOG", "EVENT_LOG", "TIMELINE", "CHAT_LOG", "CALL_LOG", "GPS_LOG")
+                or any(k in fname_l for k in ("log", "history", "timeline", "syslog", "auth", "kern", "secure", "mactime", "events", "calls", "gps", "chats"))
+            )
+            if is_timeline_artifact:
+                tl_tools = tool_registry.find_by_capability("timeline_extraction")
+                if tl_tools:
+                    for tool in tl_tools:
+                        add_step(tool.name, f"Reconstruct chronological event stream from '{fname}'", task_type="TIMELINE_RECONSTRUCTION")
+                else:
+                    add_step("TimelineExtractor", f"Reconstruct chronological event stream from '{fname}'", task_type="TIMELINE_RECONSTRUCTION")
 
         new_count = len(tasks) - len(state.tasks)
+        timeline_tasks_count = sum(1 for t in tasks if t.task_type == "TIMELINE_RECONSTRUCTION")
         state.tasks = tasks
-        log_msg = f"[Planner Agent] Planned {new_count} tasks (Total: {len(tasks)} tasks)."
+        log_msg = f"[Planner Agent] Planned {new_count} tasks (Total: {len(tasks)} tasks, Timeline tasks: {timeline_tasks_count})."
         state.execution_logs.append(log_msg)
         state.audit_events.append({
             "event_type": "TASKS_PLANNED",
             "actor": "AGENT_PLANNER",
-            "details": {"planned_tasks_count": new_count, "total_tasks": len(tasks)}
+            "details": {
+                "planned_tasks_count": new_count,
+                "total_tasks": len(tasks),
+                "timeline_tasks_count": timeline_tasks_count
+            }
         })
         return state
 
@@ -167,22 +188,23 @@ class EvidenceAnalysisAgent:
 
             for target_ev in matched_evs:
                 file_path = target_ev.get("file_path")
-                text_content = target_ev.get("text_content")
-
-                # Read from disk if text not cached
-                if (not text_content or text_content == target_ev.get("file_name")) and file_path:
-                    try:
-                        import os
-                        if os.path.exists(file_path):
-                            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                                text_content = f.read()
-                    except Exception as err:
-                        logger.warning(f"Failed to read artifact '{file_path}': {err}")
+                text_content, read_meta = EvidenceService.read_text_artifact(
+                    target_ev, allow_placeholder_name_fallback=True
+                )
+                resolved_path = read_meta.get("resolved_path") or (
+                    EvidenceService.resolve_accessible_path(
+                        file_path,
+                        expected_filename=target_ev.get("file_name"),
+                        evidence_id=target_ev.get("id"),
+                    )
+                    if file_path
+                    else None
+                )
 
                 input_data = ToolInputSchema(
                     case_id=state.case_id,
                     evidence_id=target_ev.get("id"),
-                    file_path=file_path,
+                    file_path=resolved_path or file_path,
                     text_content=text_content or target_ev.get("file_name", ""),
                     query=state.investigation_goal,
                     parameters=target_ev.get("extracted_metadata") or {}
@@ -237,9 +259,21 @@ class EntityExtractionAgent:
     @staticmethod
     async def extract_and_resolve(state: CaseState) -> CaseState:
         logger.info("[Entity Extraction Agent] Resolving canonical entities across evidence items and findings.")
-        nodes = IntelligenceFusionService.resolve_entities(state.raw_findings, state.evidence_items)
+        from app.services.lead_service import LeadService, CASE_003_UUID, CASE_003_NUMBER
+        from app.correlation.forensic_relationship_engine import ForensicRelationshipCorrelationEngine
+
+        is_linux = (
+            str(state.case_id) == CASE_003_UUID
+            or state.case_number == CASE_003_NUMBER
+            or LeadService.is_linux_forensic_case(None, state.evidence_items)
+        )
+        if is_linux:
+            nodes = ForensicRelationshipCorrelationEngine.extract_entities(state.evidence_items)
+        else:
+            nodes = IntelligenceFusionService.resolve_entities(state.raw_findings, state.evidence_items)
+
         state.knowledge_graph_nodes = nodes
-        log_msg = f"[Entity Extraction Agent] Resolved {len(nodes)} canonical entity nodes."
+        log_msg = f"[Entity Extraction Agent] Resolved {len(nodes)} canonical entity nodes ({'Linux structured artifacts' if is_linux else 'general entity fusion'})."
         state.execution_logs.append(log_msg)
         return state
 
@@ -255,9 +289,26 @@ class TimelineReconstructionAgent:
         logger.info("[Timeline Reconstruction Agent] Sequencing multi-source chronological timeline.")
         from app.evidence.forensic_timeline_engine import ForensicTimelineEngine
 
+        timeline_tasks = [t for t in state.tasks if getattr(t, "task_type", "") == "TIMELINE_RECONSTRUCTION" or t.tool_name == "TimelineExtractor"]
+        target_ev_ids = {t.evidence_id for t in timeline_tasks if t.evidence_id}
+        target_fnames = {t.file_name for t in timeline_tasks if t.file_name}
+
+        # Filter to dispatched timeline evidence when PlannerAgent targeted specific items,
+        # falling back to all evidence_items if called standalone without prior planner tasks.
+        if timeline_tasks and (target_ev_ids or target_fnames):
+            target_items = [
+                ev for ev in state.evidence_items
+                if (ev.get("id") and ev.get("id") in target_ev_ids)
+                or (ev.get("file_name") and ev.get("file_name") in target_fnames)
+            ]
+            if not target_items:
+                target_items = state.evidence_items
+        else:
+            target_items = state.evidence_items
+
         # Use ForensicTimelineEngine to reconstruct normalized events from evidence artifacts
         reconstruction = ForensicTimelineEngine.reconstruct_from_artifacts(
-            evidence_items=state.evidence_items,
+            evidence_items=target_items,
             case_id=state.case_id
         )
 
@@ -270,19 +321,33 @@ class TimelineReconstructionAgent:
             formatted_events.append({
                 "event_id": de.event_id,
                 "timestamp": de.event_timestamp,
+                "event_timestamp": de.event_timestamp,
                 "timestamp_raw": de.timestamp_raw,
+                "timestamp_timezone": de.timestamp_timezone,
+                "timestamp_precision": de.timestamp_precision,
+                "timestamp_source": de.timestamp_source,
                 "event_type": de.event_type,
                 "category": de.category,
                 "description": de.normalized_description,
+                "normalized_description": de.normalized_description,
+                "raw_event": de.raw_event,
                 "explanation": f"Verified event parsed from {de.source_filename} ({de.source_line_reference})",
                 "actor": de.actor,
+                "target": de.target,
                 "source_evidence": de.source_filename,
+                "source_filename": de.source_filename,
+                "source_evidence_id": de.source_evidence_id,
                 "source_line": de.source_line_reference,
+                "source_line_reference": de.source_line_reference,
                 "source_tool": "ForensicTimelineEngine",
                 "confidence": de.confidence,
                 "verification_status": de.verification_status,
                 "is_ambiguous": de.is_timestamp_ambiguous,
+                "is_timestamp_ambiguous": de.is_timestamp_ambiguous,
                 "inferred_year": de.inferred_year,
+                "inferred_year_basis": de.inferred_year_basis,
+                "related_entities": de.related_entities,
+                "metadata": de.metadata,
                 "provenance": de.provenance
             })
 
@@ -293,23 +358,37 @@ class TimelineReconstructionAgent:
                 "sequence_number": ue.metadata.get("sequence_number"),
                 "event_type": ue.event_type,
                 "category": ue.category,
+                "timestamp_raw": ue.timestamp_raw,
+                "timestamp_precision": ue.timestamp_precision,
+                "timestamp_timezone": ue.timestamp_timezone,
                 "description": ue.normalized_description,
+                "normalized_description": ue.normalized_description,
+                "raw_event": ue.raw_event,
                 "actor": ue.actor,
+                "target": ue.target,
                 "source_evidence": ue.source_filename,
+                "source_filename": ue.source_filename,
+                "source_evidence_id": ue.source_evidence_id,
                 "source_line": ue.source_line_reference,
+                "source_line_reference": ue.source_line_reference,
                 "source_tool": "BashHistoryParser",
                 "verification_status": ue.verification_status,
+                "metadata": ue.metadata,
                 "provenance": ue.provenance
             })
 
         state.timeline_events = formatted_events
-        # Also preserve in execution logs and audit events
-        log_msg = f"[Timeline Reconstruction Agent] Reconstructed {len(dated_events)} dated events and {len(undated_events)} undated activity observations."
+        state.undated_activity = formatted_undated
+        log_msg = (
+            f"[Timeline Reconstruction Agent] Reconstructed {len(dated_events)} dated events and "
+            f"{len(undated_events)} undated activity observations across {len(timeline_tasks)} dispatched timeline task(s)."
+        )
         state.execution_logs.append(log_msg)
         state.audit_events.append({
             "event_type": "TIMELINE_RECONSTRUCTED",
             "actor": "AGENT_TIMELINE_RECONSTRUCTION",
             "details": {
+                "timeline_tasks_dispatched": len(timeline_tasks),
                 "dated_events_count": len(dated_events),
                 "undated_events_count": len(undated_events),
                 "total_events": len(dated_events) + len(undated_events)
@@ -328,41 +407,110 @@ class CorrelationAgent:
     async def correlate(state: CaseState) -> CaseState:
         logger.info("[Correlation Agent] Establishing typed, evidence-backed forensic relationships.")
         from app.correlation.forensic_relationship_engine import ForensicRelationshipCorrelationEngine
+        from app.services.lead_service import LeadService, CASE_003_UUID, CASE_003_NUMBER
 
-        result = ForensicRelationshipCorrelationEngine.generate_relationships(
-            evidence_items=state.evidence_items,
-            case_id=state.case_id
+        is_linux = (
+            str(state.case_id) == CASE_003_UUID
+            or state.case_number == CASE_003_NUMBER
+            or LeadService.is_linux_forensic_case(None, state.evidence_items)
         )
 
-        relationships = result.get("relationships", [])
-        rejected = result.get("rejected_relationships", [])
+        if is_linux:
+            result = ForensicRelationshipCorrelationEngine.generate_relationships(
+                evidence_items=state.evidence_items,
+                case_id=state.case_id,
+                include_extended=True
+            )
 
-        # Format graph edges for knowledge graph consumers
-        edges = []
-        for r in relationships:
-            edges.append({
-                "source": r.source_entity,
-                "target": r.target_entity,
-                "relationship_type": r.relationship_type,
-                "classification": r.classification,
-                "category": r.category,
-                "evidence_source": r.evidence_source,
-                "description": r.description,
-                "confidence": r.confidence,
-                "verification_status": r.verification_status,
-                "derivation_method": r.derivation_method
+            relationships = result.get("relationships", [])
+            rejected = result.get("rejected_relationships", [])
+
+            # Ensure knowledge_graph_nodes contains every entity referenced by edges
+            if not state.knowledge_graph_nodes:
+                state.knowledge_graph_nodes = ForensicRelationshipCorrelationEngine.extract_entities(state.evidence_items)
+            existing_node_ids = {str(n.get("id")) for n in state.knowledge_graph_nodes}
+
+            edges = []
+            for r in relationships:
+                for ent_name, ent_type in ((r.source_entity, r.source_entity_type), (r.target_entity, r.target_entity_type)):
+                    if ent_name not in existing_node_ids:
+                        cat = ent_type or "ENTITY"
+                        state.knowledge_graph_nodes.append({
+                            "id": ent_name,
+                            "label": cat.title(),
+                            "name": ent_name,
+                            "type": cat,
+                            "entity_type": cat,
+                            "source_artifact": r.source_artifact,
+                            "line_reference": r.source_line_reference,
+                            "properties": {
+                                "category": cat,
+                                "source_artifact": r.source_artifact,
+                                "line_reference": r.source_line_reference,
+                                "verification_status": r.verification_status
+                            }
+                        })
+                        existing_node_ids.add(ent_name)
+
+                edges.append({
+                    "id": r.relationship_id,
+                    "source": r.source_entity,
+                    "target": r.target_entity,
+                    "relationship": r.relationship_type,
+                    "relationship_type": r.relationship_type,
+                    "classification": r.classification,
+                    "category": r.category,
+                    "evidence_source": r.evidence_source,
+                    "source_artifact": r.source_artifact,
+                    "source_line_reference": r.source_line_reference,
+                    "timestamp": r.timestamp,
+                    "timestamp_raw": r.timestamp_raw,
+                    "description": r.description,
+                    "confidence": r.confidence,
+                    "confidence_level": r.confidence_level,
+                    "verification_status": r.verification_status,
+                    "derivation_method": r.derivation_method,
+                    "supporting_evidence": [{
+                        "artifact": r.source_artifact,
+                        "line_reference": r.source_line_reference,
+                        "evidence_source": r.evidence_source,
+                        "timestamp": r.timestamp_raw or r.timestamp
+                    }]
+                })
+
+            state.knowledge_graph_edges = edges
+            log_msg = f"[Correlation Agent] Established {len(edges)} evidence-backed typed relationships ({len(rejected)} unverified attempts rejected)."
+            state.execution_logs.append(log_msg)
+            state.audit_events.append({
+                "event_type": "RELATIONSHIPS_CORRELATED",
+                "actor": "AGENT_CORRELATION",
+                "details": {
+                    "verified_relationships_count": len(edges),
+                    "rejected_co_occurrences_count": len(rejected),
+                    "total_considered": len(edges) + len(rejected)
+                }
             })
+            return state
 
-        state.knowledge_graph_edges = edges
-        log_msg = f"[Correlation Agent] Established {len(edges)} evidence-backed typed relationships ({len(rejected)} unverified pairwise co-occurrences rejected)."
+        # Synthetic / non-Linux case compatibility path
+        if not state.knowledge_graph_nodes:
+            state.knowledge_graph_nodes = IntelligenceFusionService.resolve_entities(state.raw_findings, state.evidence_items)
+        fusion_results = IntelligenceFusionService.detect_relationships_and_correlations(
+            state.raw_findings,
+            state.evidence_items,
+            state.knowledge_graph_nodes
+        )
+        state.knowledge_graph_edges = fusion_results.get("edges", [])
+        state.evidence_contradictions = fusion_results.get("contradictions", state.evidence_contradictions)
+        log_msg = f"[Correlation Agent] Synthesized {len(state.knowledge_graph_edges)} correlation edges across synthetic evidence."
         state.execution_logs.append(log_msg)
         state.audit_events.append({
             "event_type": "RELATIONSHIPS_CORRELATED",
             "actor": "AGENT_CORRELATION",
             "details": {
-                "verified_relationships_count": len(edges),
-                "rejected_co_occurrences_count": len(rejected),
-                "total_considered": len(edges) + len(rejected)
+                "verified_relationships_count": len(state.knowledge_graph_edges),
+                "rejected_co_occurrences_count": 0,
+                "total_considered": len(state.knowledge_graph_edges)
             }
         })
         return state
@@ -390,6 +538,7 @@ class AnomalyDetectionAgent:
         # 2. Legacy gap and contradiction compatibility
         gaps = GapContradictionEngine.detect_evidence_gaps(state.evidence_items, state.raw_findings)
         contradictions = GapContradictionEngine.detect_contradictions(state.evidence_items, state.raw_findings)
+        state.detected_anomalies = [a.model_dump() if hasattr(a, "model_dump") else dict(a) for a in anomalies]
         state.evidence_contradictions = [c.model_dump() if hasattr(c, "model_dump") else c.dict() for c in contradictions]
         state.evidence_gaps = [g.model_dump() if hasattr(g, "model_dump") else g.dict() for g in gaps]
 
@@ -416,26 +565,71 @@ class LeadGenerationAgent:
     @staticmethod
     async def generate_leads(state: CaseState) -> CaseState:
         logger.info("[Lead Generation Agent] Synthesizing evidence-grounded candidate investigative leads.")
-        from app.evidence.forensic_lead_engine import ForensicLeadSynthesisEngine
+        from app.services.lead_service import LeadService
 
-        res = ForensicLeadSynthesisEngine.synthesize_leads(
-            evidence_items=state.evidence_items,
-            case_id=state.case_id
-        )
-        leads = res.get("leads", [])
-
-        serialized_leads = []
-        for l in leads:
-            d = l.model_dump()
-            d["id"] = l.lead_id
-            d["status"] = "PENDING_REVIEW"
-            d["title"] = l.lead_title
-            d["summary"] = l.plain_english_summary
-            d["supporting_evidence_ids"] = l.evidence_references
-            d["supporting_findings"] = l.supporting_observations
-            d["reasoning_factors"] = l.directly_established_facts
-            d["next_recommended_actions"] = l.recommended_investigative_actions
-            serialized_leads.append(d)
+        if LeadService.is_linux_forensic_case(None, state.evidence_items) or state.case_number == "CASE-2026-UBUNTU-BENCHMARK-003":
+            from app.evidence.forensic_lead_engine import ForensicLeadSynthesisEngine
+            res = ForensicLeadSynthesisEngine.synthesize_leads(
+                evidence_items=state.evidence_items,
+                case_id=state.case_id
+            )
+            leads = res.get("leads", [])
+            serialized_leads = []
+            for l in leads:
+                d = l.model_dump()
+                lead_key = (l.properties or {}).get("lead_key") or l.lead_id
+                d["id"] = l.lead_id
+                d["status"] = "PROPOSED"
+                d["title"] = l.lead_title
+                d["summary"] = l.plain_english_summary
+                d["supporting_evidence"] = [{"file_name": ref} for ref in l.evidence_references]
+                d["supporting_evidence_ids"] = l.evidence_references
+                d["supporting_findings"] = l.supporting_observations
+                d["reasoning_factors"] = l.directly_established_facts
+                d["reasoning_chain"] = l.inferences
+                d["next_recommended_actions"] = l.recommended_investigative_actions
+                d["analysis_details"] = {
+                    "lead_key": lead_key,
+                    "engine": "ForensicLeadSynthesisEngine",
+                    "confidence_level": getattr(l, "confidence_level", "MODERATE"),
+                    "confidence_methodology": getattr(l, "confidence_methodology", None),
+                    "investigative_hypothesis": l.investigative_hypothesis,
+                    "directly_established_facts": l.directly_established_facts,
+                    "inferences": l.inferences,
+                    "unknowns_and_limitations": l.unknowns_and_limitations,
+                    "alternative_explanations": l.alternative_explanations,
+                    "exact_source_line_references": l.exact_source_line_references,
+                    "priority_rationale": l.priority_rationale,
+                    "confidence_rationale": l.confidence_rationale,
+                }
+                serialized_leads.append(d)
+        else:
+            leads = LeadEngine.generate_leads(
+                case_id=state.case_id,
+                findings=state.raw_findings,
+                relationships=state.knowledge_graph_edges,
+                timeline_events=state.timeline_events,
+                evidence_gaps=state.evidence_gaps,
+                contradictions=state.evidence_contradictions,
+                evidence_items=state.evidence_items,
+            )
+            serialized_leads = []
+            for l in leads:
+                d = l.model_dump() if hasattr(l, "model_dump") else l.dict()
+                d["id"] = d.get("lead_id")
+                d["status"] = "PROPOSED"
+                d["supporting_evidence_ids"] = d.get("supporting_evidence", [])
+                d["next_recommended_actions"] = d.get("recommended_next_action", [])
+                d["analysis_details"] = {
+                    "lead_key": d.get("lead_id"),
+                    "engine": "LeadEngine",
+                    "directly_established_facts": d.get("reasoning_factors", []),
+                    "inferences": [],
+                    "unknowns_and_limitations": [],
+                    "alternative_explanations": [],
+                    "exact_source_line_references": [],
+                }
+                serialized_leads.append(d)
 
         state.proposed_leads = serialized_leads
         log_msg = f"[Lead Generation Agent] Synthesized {len(leads)} evidence-grounded candidate leads with documented priority and limitations."

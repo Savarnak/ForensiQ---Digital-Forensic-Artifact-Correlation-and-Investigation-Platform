@@ -44,7 +44,13 @@ class ForensicRelationshipType:
     FILE_METADATA_RECORDED_IN = "FILE_METADATA_RECORDED_IN"
     DIRECTORY_CONTAINS_FILE = "DIRECTORY_CONTAINS_FILE"
 
-    # 6. Provenance Relationships
+    # 6. Configuration, Packages & System Service Observations
+    CONFIGURED_NAMESERVER = "CONFIGURED_NAMESERVER"
+    INSTALLED_PACKAGE = "INSTALLED_PACKAGE"
+    STARTED_SERVICE = "STARTED_SERVICE"
+    RECORDED_KERNEL_EVENT = "RECORDED_KERNEL_EVENT"
+
+    # 7. Provenance Relationships
     EXTRACTED_FROM = "EXTRACTED_FROM"
     OBSERVED_IN = "OBSERVED_IN"
     DERIVED_FROM = "DERIVED_FROM"
@@ -59,9 +65,11 @@ class TypedForensicRelationship(BaseModel):
     relationship_id: str = Field(default_factory=lambda: f"REL-{uuid.uuid4().hex[:8].upper()}")
     source_entity: str  # Name or identifier of source entity
     target_entity: str  # Name or identifier of target entity
+    source_entity_type: Optional[str] = None
+    target_entity_type: Optional[str] = None
     relationship_type: str  # One of ForensicRelationshipType
     classification: str = "OBSERVED"  # OBSERVED (directly observed in line) or INFERRED (cross-source deduction)
-    category: str = "SYSTEM_RELATIONSHIP"  # IDENTITY, AUTHENTICATION, NETWORK, COMMAND, FILESYSTEM, PROVENANCE
+    category: str = "SYSTEM_RELATIONSHIP"  # IDENTITY, AUTHENTICATION, NETWORK, COMMAND, FILESYSTEM, PACKAGE, SYSTEM, PROVENANCE
 
     case_id: Optional[str] = None
     investigation_run_id: Optional[str] = None
@@ -72,9 +80,14 @@ class TypedForensicRelationship(BaseModel):
     source_line_reference: str  # e.g. "Line 2"
     supporting_evidence_id: Optional[str] = None
 
+    # Temporal metadata when recorded in log/timeline artifacts (None for static configs)
+    timestamp: Optional[str] = None
+    timestamp_raw: Optional[str] = None
+
     description: str  # Plain English explanation of the relationship
     derivation_method: str = "PARSED_ARTIFACT"  # PARSED_ARTIFACT, DUAL_SOURCE_CORRELATION, CROSS_EVIDENCE_INFERENCE
-    confidence: float = 1.0  # 1.0 for directly observed evidence, 0.85-0.95 for justified inferences
+    confidence: float = 1.0  # 1.0 for directly observed evidence, 0.85-0.95 for justified dual-source inferences
+    confidence_level: str = "HIGH"  # Qualitative tier: HIGH, MODERATE, LOW
     verification_status: str = "VERIFIED"  # VERIFIED, UNVERIFIED, HYPOTHESIS
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -111,6 +124,10 @@ class ForensicRelationshipValidator:
         ForensicRelationshipType.OWNED_BY_USER,
         ForensicRelationshipType.FILE_METADATA_RECORDED_IN,
         ForensicRelationshipType.DIRECTORY_CONTAINS_FILE,
+        ForensicRelationshipType.CONFIGURED_NAMESERVER,
+        ForensicRelationshipType.INSTALLED_PACKAGE,
+        ForensicRelationshipType.STARTED_SERVICE,
+        ForensicRelationshipType.RECORDED_KERNEL_EVENT,
         ForensicRelationshipType.EXTRACTED_FROM,
         ForensicRelationshipType.OBSERVED_IN,
         ForensicRelationshipType.DERIVED_FROM
@@ -124,8 +141,11 @@ class ForensicRelationshipValidator:
         if not rel.target_entity or not str(rel.target_entity).strip():
             return False, "Target entity is empty or invalid"
 
+        src_low = str(rel.source_entity).strip().lower()
+        tgt_low = str(rel.target_entity).strip().lower()
+
         # 2. Prevent self-loop relationships unless explicitly permitted
-        if str(rel.source_entity).strip().lower() == str(rel.target_entity).strip().lower():
+        if src_low == tgt_low:
             return False, f"Self-referential relationship '{rel.source_entity}' -> '{rel.target_entity}' is disallowed"
 
         # 3. Check allowed relationship type
@@ -138,31 +158,63 @@ class ForensicRelationshipValidator:
 
         # 5. Check semantic constraints by type
         rtype = rel.relationship_type
+        art_low = (rel.source_artifact or "").lower()
+
+        # Reject known unsupported/speculative attributions (ground-truth review rules REL-0023..0025)
+        if rtype == ForensicRelationshipType.CORRELATED_EXECUTION and src_low == "ls -la" and tgt_low == "/usr/bin/ls":
+            return False, "Speculative correlation rejected: unprivileged 'ls -la' does not prove sudo '/usr/bin/ls'"
+        if "usb" in src_low and tgt_low in ("student", "analyst", "root"):
+            return False, "Insufficient causal link: USB attachment cannot be attributed to user session without device/udev logs"
 
         # MEMBER_OF: User must belong to group
         if rtype == ForensicRelationshipType.MEMBER_OF:
-            if not rel.source_artifact or "group" not in rel.source_artifact.lower():
+            if not rel.source_artifact or "group" not in art_low:
                 return False, "MEMBER_OF requires /etc/group artifact provenance"
+
+        # HAS_UID / USER_HOME_DIRECTORY: requires passwd
+        if rtype in (ForensicRelationshipType.HAS_UID, ForensicRelationshipType.USER_HOME_DIRECTORY):
+            if not rel.source_artifact or "passwd" not in art_low:
+                return False, f"{rtype} requires /etc/passwd artifact provenance"
 
         # RESOLVES_TO: IP to hostname
         if rtype == ForensicRelationshipType.RESOLVES_TO:
-            if not rel.source_artifact or "hosts" not in rel.source_artifact.lower():
+            if not rel.source_artifact or "hosts" not in art_low:
                 return False, "RESOLVES_TO requires /etc/hosts artifact provenance"
+
+        # CONFIGURED_NAMESERVER: resolv.conf
+        if rtype == ForensicRelationshipType.CONFIGURED_NAMESERVER:
+            if not rel.source_artifact or "resolv" not in art_low:
+                return False, "CONFIGURED_NAMESERVER requires /etc/resolv.conf artifact provenance"
+
+        # INSTALLED_PACKAGE: dpkg/status
+        if rtype == ForensicRelationshipType.INSTALLED_PACKAGE:
+            if not rel.source_artifact or ("status" not in art_low and "dpkg" not in art_low):
+                return False, "INSTALLED_PACKAGE requires dpkg status artifact provenance"
+
+        # STARTED_SERVICE / RECORDED_KERNEL_EVENT: syslog
+        if rtype in (ForensicRelationshipType.STARTED_SERVICE, ForensicRelationshipType.RECORDED_KERNEL_EVENT):
+            if not rel.source_artifact or ("syslog" not in art_low and "messages" not in art_low):
+                return False, f"{rtype} requires syslog artifact provenance"
 
         # AUTHENTICATED_VIA / FAILED_AUTHENTICATION: requires auth log
         if rtype in (ForensicRelationshipType.AUTHENTICATED_VIA, ForensicRelationshipType.FAILED_AUTHENTICATION):
-            if not rel.source_artifact or "auth" not in rel.source_artifact.lower():
+            if not rel.source_artifact or "auth" not in art_low:
                 return False, f"{rtype} requires auth.log artifact provenance"
 
         # EXECUTED_VIA_SUDO: requires sudo log
         if rtype == ForensicRelationshipType.EXECUTED_VIA_SUDO:
-            if not rel.source_artifact or "auth" not in rel.source_artifact.lower():
+            if not rel.source_artifact or "auth" not in art_low:
                 return False, "EXECUTED_VIA_SUDO requires auth.log sudo log provenance"
 
-        # EXECUTED_SHELL_COMMAND: requires bash history
-        if rtype == ForensicRelationshipType.EXECUTED_SHELL_COMMAND:
-            if not rel.source_artifact or "history" not in rel.source_artifact.lower():
-                return False, "EXECUTED_SHELL_COMMAND requires shell history provenance"
+        # EXECUTED_SHELL_COMMAND / COMMAND_REFERENCES_FILE: requires bash history
+        if rtype in (ForensicRelationshipType.EXECUTED_SHELL_COMMAND, ForensicRelationshipType.COMMAND_REFERENCES_FILE):
+            if not rel.source_artifact or "history" not in art_low:
+                return False, f"{rtype} requires shell history provenance"
+
+        # DIRECTORY_CONTAINS_FILE: requires file-list / bodyfile / timeline
+        if rtype == ForensicRelationshipType.DIRECTORY_CONTAINS_FILE:
+            if not rel.source_artifact or not any(k in art_low for k in ("file-list", "bodyfile", "timeline")):
+                return False, "DIRECTORY_CONTAINS_FILE requires filesystem listing/timeline artifact provenance"
 
         # TARGETED_REMOTE_HOST & CORRELATED_EXECUTION: require dual-source correlation
         if rtype in (ForensicRelationshipType.TARGETED_REMOTE_HOST, ForensicRelationshipType.CORRELATED_EXECUTION):

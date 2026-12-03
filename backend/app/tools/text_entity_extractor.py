@@ -1,7 +1,25 @@
 import time
 import re
+import os
 from typing import List, Dict, Any
 from app.tools.registry import BaseInvestigativeTool, ToolInputSchema, ToolOutputSchema, StandardizedFinding, register_tool
+
+BINARY_MEDIA_EXTS = (
+    ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff",
+    ".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a",
+    ".mp4", ".avi", ".mov", ".raw", ".dd", ".e01", ".zip", ".gz",
+)
+
+def _looks_binary(text: str, file_path: str = "") -> bool:
+    if file_path and str(file_path).lower().endswith(BINARY_MEDIA_EXTS):
+        return True
+    if not text:
+        return False
+    sample = text[:1024]
+    if "\x00" in sample:
+        return True
+    non_printable = sum(1 for ch in sample if ord(ch) < 32 and ch not in ("\n", "\r", "\t"))
+    return (non_printable / max(1, len(sample))) > 0.15
 
 @register_tool()
 class TextEntityExtractor(BaseInvestigativeTool):
@@ -16,8 +34,27 @@ class TextEntityExtractor(BaseInvestigativeTool):
         case_id = input_data.case_id
         evidence_id = input_data.evidence_id
 
-        # Extraction Regexes
-        handles = list(set(re.findall(r'@[a-zA-Z0-9_]{3,30}', text)))
+        if _looks_binary(text, input_data.file_path or ""):
+            return ToolOutputSchema(
+                tool_name=self.name,
+                success=True,
+                findings_extracted=0,
+                data={
+                    "total_entities": 0,
+                    "skipped_binary": True,
+                    "handles": [],
+                    "phone_numbers": [],
+                    "emails": [],
+                    "ip_addresses": [],
+                    "crypto_wallets": [],
+                    "timestamps": []
+                },
+                findings=[],
+                execution_time_ms=(time.time() - start_time) * 1000
+            )
+
+        # Extraction Regexes (ignore email domains or user@host SSH targets via lookbehind)
+        handles = list(set(re.findall(r'(?<![a-zA-Z0-9._%+-])@[a-zA-Z][a-zA-Z0-9_]{2,29}', text)))
         raw_phones = list(set(re.findall(r'\+?\d{1,4}[-.\s]?\(?\d{1,4}\)?[-.\s]?\d{1,4}[-.\s]?\d{1,9}', text)))
         phone_numbers = [p for p in raw_phones if len(re.sub(r'\D', '', p)) >= 7]
         emails = list(set(re.findall(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}', text)))

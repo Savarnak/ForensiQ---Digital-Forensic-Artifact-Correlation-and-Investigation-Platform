@@ -22,6 +22,21 @@ from app.schemas.auth import (
 
 router = APIRouter(prefix="/auth", tags=["User Authentication & Identity"])
 
+
+def _get_auth_cookie_kwargs() -> dict:
+    """
+    Returns HTTP-only session cookie attributes for login and matching logout deletion.
+    Production deployments span separate origins (github.io -> onrender.com), requiring
+    SameSite=None and Secure=True so browsers include cookies on credentialed requests.
+    """
+    is_prod = settings.is_production()
+    return {
+        "httponly": True,
+        "samesite": "none" if is_prod else "lax",
+        "secure": is_prod,
+        "path": "/",
+    }
+
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 async def register_user(
     request: Request,
@@ -193,16 +208,12 @@ async def login_user(
         expires_delta=expires_delta
     )
 
-    # Set HTTP-only cookie for secure browser access
-    is_production = settings.ENV.lower() == "production"
+    # Set HTTP-only cookie for secure browser access (cross-site safe in production)
     response.set_cookie(
         key="forensiq_access_token",
         value=token,
         max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        httponly=True,
-        samesite="lax",
-        secure=is_production,
-        path="/"
+        **_get_auth_cookie_kwargs()
     )
 
     return TokenResponse(
@@ -232,6 +243,6 @@ async def logout_user(
 
     response.delete_cookie(
         key="forensiq_access_token",
-        path="/"
+        **_get_auth_cookie_kwargs()
     )
     return {"message": "Successfully logged out. Session revoked."}

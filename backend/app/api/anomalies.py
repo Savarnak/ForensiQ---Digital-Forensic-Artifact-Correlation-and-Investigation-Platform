@@ -53,7 +53,7 @@ async def get_case_anomalies(
 
     ev_res = await db.execute(select(Evidence).filter(Evidence.case_id == case_id))
     evidence_items = [
-        {"id": e.id, "file_name": e.file_name, "file_path": e.file_path}
+        {"id": e.id, "file_name": e.file_name, "file_path": e.file_path, "hash_sha256": e.hash_sha256}
         for e in ev_res.scalars().all()
     ]
 

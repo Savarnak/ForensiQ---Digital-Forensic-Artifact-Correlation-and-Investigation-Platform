@@ -5,6 +5,7 @@ class TaskStep(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     task_id: str
+    task_type: str = "GENERAL"  # METADATA_EXTRACTION, OCR, ENTITY_EXTRACTION, EVIDENCE_SEARCH, TIMELINE_RECONSTRUCTION
     tool_name: str
     objective: str
     evidence_id: Optional[str] = None
@@ -32,7 +33,10 @@ class CaseState(BaseModel):
     knowledge_graph_nodes: List[Dict[str, Any]] = Field(default_factory=list)
     knowledge_graph_edges: List[Dict[str, Any]] = Field(default_factory=list)
     timeline_events: List[Dict[str, Any]] = Field(default_factory=list)
+    undated_activity: List[Dict[str, Any]] = Field(default_factory=list)
+    evidence_gaps: List[Dict[str, Any]] = Field(default_factory=list)
     evidence_contradictions: List[Dict[str, Any]] = Field(default_factory=list)
+    detected_anomalies: List[Dict[str, Any]] = Field(default_factory=list)
     proposed_leads: List[Dict[str, Any]] = Field(default_factory=list)
     execution_logs: List[str] = Field(default_factory=list)
     agent_telemetry: List[Dict[str, Any]] = Field(default_factory=list)

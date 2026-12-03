@@ -27,10 +27,10 @@ export default function Header({
   const { currentUser, logout } = useAuth();
 
   return (
-    <header className="bg-slate-950/95 border-b border-slate-800/80 px-4 sm:px-6 py-2.5 flex items-center justify-between sticky top-0 z-40 shadow-sm backdrop-blur-md min-w-0 w-full">
+    <header className="bg-slate-950/95 border-b border-slate-800/80 px-4 sm:px-6 py-2.5 flex items-center justify-between gap-2 lg:gap-4 sticky top-0 z-40 shadow-sm backdrop-blur-md min-w-0 w-full">
       {/* 1. LEFT: ForensiQ Shield Logo & Brand */}
       <div className="flex items-center space-x-3 shrink-0">
-        <div className="bg-cyan-950/70 border border-cyan-500/30 p-1.5 rounded-lg text-cyan-400 flex items-center justify-center">
+        <div className="bg-cyan-950/70 border border-cyan-500/30 p-1.5 rounded-lg text-cyan-400 flex items-center justify-center shrink-0">
           <Shield className="w-5 h-5 text-cyan-400" />
         </div>
         <div className="flex flex-col">
@@ -42,7 +42,7 @@ export default function Header({
               ENTERPRISE WORKSTATION
             </span>
           </div>
-          <p className="text-[10px] text-slate-400 font-sans tracking-tight hidden sm:block">
+          <p className="text-[10px] text-slate-400 font-sans tracking-tight hidden xl:block">
             Digital Forensic Artifact Correlation and Investigation Platform
           </p>
         </div>
@@ -50,9 +50,9 @@ export default function Header({
 
       {/* 2. CENTER: Responsive Active Case Context Strip */}
       {activeCase ? (
-        <div className="hidden md:flex items-center space-x-2.5 bg-slate-900/90 border border-slate-800/90 px-3 py-1 rounded-lg text-xs font-mono min-w-0 max-w-[42%] shrink">
+        <div className="hidden md:flex flex-1 items-center gap-2 lg:gap-2.5 bg-slate-900/90 border border-slate-800/90 px-2.5 lg:px-3 py-1 rounded-lg text-xs font-mono min-w-0 max-w-[330px] lg:max-w-[440px] xl:max-w-2xl">
           {/* Active Case Number */}
-          <div className="flex items-center space-x-1.5 min-w-0 truncate">
+          <div className="flex items-center space-x-1.5 min-w-0 flex-1 overflow-hidden">
             <div className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0 animate-pulse" />
             <span className="text-slate-400 text-[11px] shrink-0">CASE:</span>
             <span className="text-cyan-300 font-semibold tracking-tight text-[11px] truncate" title={activeCase.case_number}>
@@ -67,10 +67,10 @@ export default function Header({
             {activeCase.status || 'ACTIVE'}
           </span>
 
-          <span className="text-slate-700 shrink-0 hidden lg:inline">|</span>
+          <span className="text-slate-700 shrink-0 hidden xl:inline">|</span>
 
           {/* Evidence Artifact Count */}
-          <div className="hidden lg:flex items-center space-x-1 text-slate-300 shrink-0 text-[11px]">
+          <div className="hidden xl:flex items-center space-x-1 text-slate-300 shrink-0 text-[11px]">
             <Database className="w-3 h-3 text-slate-400" />
             <span className="text-slate-200 font-semibold">{evidenceCount}</span>
             <span className="text-slate-400 text-[9px]">ARTIFACTS</span>
@@ -85,7 +85,7 @@ export default function Header({
           </div>
         </div>
       ) : (
-        <div className="hidden md:flex items-center space-x-2 text-xs font-mono text-slate-500 bg-slate-900/60 border border-slate-800/60 px-2.5 py-1 rounded">
+        <div className="hidden md:flex items-center space-x-2 text-xs font-mono text-slate-500 bg-slate-900/60 border border-slate-800/60 px-2.5 py-1 rounded shrink-0">
           <span className="text-[11px]">NO ACTIVE CASE</span>
         </div>
       )}

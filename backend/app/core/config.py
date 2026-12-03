@@ -1,11 +1,23 @@
 from pydantic_settings import BaseSettings
-from pydantic import Field
+from pydantic import Field, model_validator
 from typing import Optional
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import os
 
 # Project root directory calculation (independent of backend cwd or launch directory)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+
+DEFAULT_DEV_JWT_SECRET = "forensiq-default-dev-secret-do-not-use-in-production-change-me"
+WEAK_JWT_SECRETS = {
+    "",
+    DEFAULT_DEV_JWT_SECRET,
+    "replace-with-a-secure-random-64-char-hex-secret",
+    "changeme",
+    "secret",
+}
+MIN_PRODUCTION_JWT_SECRET_LENGTH = 32
+
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "ForensiQ — Digital Forensic Artifact Correlation and Investigation Platform"
@@ -15,13 +27,28 @@ class Settings(BaseSettings):
 
     # CORS & Production Settings
     ALLOWED_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
-    ENABLE_DOCS: bool = True  # Can be disabled in production
+    ENABLE_DOCS: Optional[bool] = None  # Defaults to True in development, False in production
+
+    def is_production(self) -> bool:
+        return (self.ENV or "").strip().lower() == "production"
+
+    def is_docs_enabled(self) -> bool:
+        if self.ENABLE_DOCS is not None:
+            return bool(self.ENABLE_DOCS)
+        return not self.is_production()
 
     def get_cors_origins(self) -> list[str]:
-        if self.ALLOWED_ORIGINS.strip() == "*":
-            # If explicit wildcard requested in non-credentialed mode
+        raw = (self.ALLOWED_ORIGINS or "").strip()
+        if raw == "*":
+            if self.is_production():
+                raise ValueError("ALLOWED_ORIGINS cannot be wildcard '*' in production.")
             return ["*"]
-        return [origin.strip() for origin in self.ALLOWED_ORIGINS.split(",") if origin.strip()]
+        origins = []
+        for origin in raw.split(","):
+            cleaned = origin.strip().rstrip("/")
+            if cleaned:
+                origins.append(cleaned)
+        return origins
     
     # LLM Settings
     LLM_PROVIDER: str = Field(default="openai", description="LLM provider: openai, anthropic, ollama, google")
@@ -38,6 +65,8 @@ class Settings(BaseSettings):
     POSTGRES_HOST: str = "localhost"
     POSTGRES_PORT: int = 5432
     DATABASE_URL: Optional[str] = None
+    USE_POSTGRES: bool = False
+    ALLOW_SQLITE_IN_PRODUCTION: bool = False
     
     # Neo4j Settings
     NEO4J_URI: str = "bolt://localhost:7687"
@@ -50,11 +79,20 @@ class Settings(BaseSettings):
     QDRANT_API_KEY: Optional[str] = None
     
     # Storage Paths (anchored to canonical project root)
+    EVIDENCE_STORAGE_BACKEND: str = "local"  # "local" or "s3"
     EVIDENCE_STORAGE_PATH: str = str(PROJECT_ROOT / "data" / "evidence")
+    EVIDENCE_CACHE_PATH: str = str(PROJECT_ROOT / "data" / "evidence_cache")
     SYNTHETIC_DATA_PATH: str = str(PROJECT_ROOT / "data" / "synthetic")
 
+    # S3-Compatible Object Storage (Neon Object Storage)
+    S3_ENDPOINT_URL: Optional[str] = None
+    S3_BUCKET_NAME: Optional[str] = None
+    S3_REGION: str = "us-east-1"
+    S3_ACCESS_KEY_ID: Optional[str] = None
+    S3_SECRET_ACCESS_KEY: Optional[str] = None
+
     # Authentication & JWT Settings
-    JWT_SECRET_KEY: str = Field(default="forensiq-default-dev-secret-do-not-use-in-production-change-me", description="JWT HMAC secret key")
+    JWT_SECRET_KEY: str = Field(default=DEFAULT_DEV_JWT_SECRET, description="JWT HMAC secret key")
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
     PASSWORD_MIN_LENGTH: int = 8
@@ -62,15 +100,118 @@ class Settings(BaseSettings):
     model_config = {
         "env_file": ".env",
         "env_file_encoding": "utf-8",
-        "extra": "ignore"
+        "extra": "ignore",
+        "hide_input_in_errors": True,
     }
+
+    @model_validator(mode="after")
+    def _enforce_production_settings(self) -> "Settings":
+        self.validate_production_security()
+        return self
+
+    def validate_production_security(self) -> None:
+        """Fail closed when ENV=production lacks strong secrets, safe CORS, or non-debug mode."""
+        if not self.is_production():
+            return
+
+        if self.DEBUG:
+            raise ValueError("Production startup blocked: DEBUG must be False when ENV=production.")
+
+        secret = (self.JWT_SECRET_KEY or "").strip()
+        if secret in WEAK_JWT_SECRETS or len(secret) < MIN_PRODUCTION_JWT_SECRET_LENGTH:
+            raise ValueError(
+                f"Production startup blocked: JWT_SECRET_KEY must be configured via environment "
+                f"with at least {MIN_PRODUCTION_JWT_SECRET_LENGTH} characters and must not use a default/weak value."
+            )
+
+        origins = self.get_cors_origins()
+        if not origins or "*" in origins or "null" in origins:
+            raise ValueError(
+                "Production startup blocked: ALLOWED_ORIGINS must list explicit origin URLs (no wildcard '*' or empty list)."
+            )
+        for origin in origins:
+            if not (origin.startswith("https://") or origin.startswith("http://")):
+                raise ValueError(
+                    f"Production startup blocked: Invalid CORS origin '{origin}'. Expected explicit http(s):// origin."
+                )
+
+        # Enforce explicit non-ephemeral database configuration in production (no silent SQLite fallback)
+        db_url = self.get_database_url()
+        if db_url.startswith("sqlite") and not self.ALLOW_SQLITE_IN_PRODUCTION:
+            raise ValueError(
+                "Production startup blocked: DATABASE_URL (PostgreSQL) must be configured when ENV=production; "
+                "silent SQLite fallback is disabled."
+            )
+
+        if (self.EVIDENCE_STORAGE_BACKEND or "local").strip().lower() == "s3":
+            missing_s3 = [
+                k for k in ("S3_ENDPOINT_URL", "S3_BUCKET_NAME", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY")
+                if not (getattr(self, k, None) or "").strip()
+            ]
+            if missing_s3:
+                raise ValueError(
+                    f"Production startup blocked: Missing S3 configuration for EVIDENCE_STORAGE_BACKEND=s3: {', '.join(missing_s3)}"
+                )
+
+    @staticmethod
+    def normalize_database_url(raw_url: str) -> str:
+        """
+        Normalizes Neon / Render / Heroku PostgreSQL URLs for asyncpg compatibility:
+        - Converts postgres:// and postgresql:// schemes to postgresql+asyncpg://
+        - Converts libpq sslmode query parameters to asyncpg-compatible ssl parameter
+        - Strips channel_binding parameter (unsupported by asyncpg)
+        """
+        url = (raw_url or "").strip()
+        if url.startswith("postgres://"):
+            url = "postgresql+asyncpg://" + url[len("postgres://"):]
+        elif url.startswith("postgresql://"):
+            url = "postgresql+asyncpg://" + url[len("postgresql://"):]
+
+        if url.startswith("postgresql+asyncpg://"):
+            parts = urlsplit(url)
+            if parts.query:
+                query_items = []
+                for k, v in parse_qsl(parts.query, keep_blank_values=True):
+                    kl = k.lower()
+                    if kl == "sslmode":
+                        mapped = "disable" if v.lower() == "disable" else "require"
+                        query_items.append(("ssl", mapped))
+                    elif kl == "channel_binding":
+                        continue
+                    else:
+                        query_items.append((k, v))
+                url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query_items), parts.fragment))
+        return url
 
     def get_database_url(self) -> str:
         if self.DATABASE_URL:
-            return self.DATABASE_URL
-        if os.getenv("USE_POSTGRES", "false").lower() in ("true", "1", "yes"):
+            return self.normalize_database_url(self.DATABASE_URL)
+        use_pg = self.USE_POSTGRES or (os.getenv("USE_POSTGRES", "false").lower() in ("true", "1", "yes"))
+        if use_pg:
             return f"postgresql+asyncpg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+        if self.is_production() and not self.ALLOW_SQLITE_IN_PRODUCTION:
+            raise ValueError(
+                "Production database configuration missing: Set DATABASE_URL (PostgreSQL) when ENV=production. "
+                "Silent SQLite fallback is prohibited."
+            )
         db_path = (PROJECT_ROOT / "argus_local.db").resolve()
         return f"sqlite+aiosqlite:///{db_path.as_posix()}"
+
+    def get_redacted_database_url(self) -> str:
+        """Returns database URL with any embedded password masked for safe logging."""
+        raw_url = self.get_database_url()
+        if raw_url.startswith("sqlite"):
+            return raw_url
+        try:
+            parts = urlsplit(raw_url)
+            if parts.password:
+                user = parts.username or ""
+                host = parts.hostname or ""
+                port = f":{parts.port}" if parts.port else ""
+                netloc = f"{user}:***@{host}{port}"
+                return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+        except Exception:
+            pass
+        return "<database-url-redacted>"
 
 settings = Settings()

@@ -238,7 +238,7 @@ export async function runOrchestrator(caseId) {
   const res = await authFetch(`${API_BASE}/orchestrator/run/${caseId}`, {
     method: 'POST',
   });
-  return parseJsonResponse(res, 'ARGUS Brain orchestration failed');
+  return parseJsonResponse(res, 'ForensiQ orchestration failed');
 }
 
 export async function fetchOrchestratorResults(caseId) {

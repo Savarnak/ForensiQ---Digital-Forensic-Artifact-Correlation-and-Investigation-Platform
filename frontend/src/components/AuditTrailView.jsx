@@ -14,6 +14,23 @@ import {
 } from 'lucide-react';
 import { verifyCaseAuditChain, fetchAuditEvents } from '../services/api';
 
+const LEGACY_ACTOR_LABELS = {
+  ARGUS_LANGGRAPH_ORCHESTRATOR: 'FORENSIQ_LANGGRAPH_ORCHESTRATOR',
+  ARGUS_LANGGRAPH_BRAIN: 'FORENSIQ_LANGGRAPH_ORCHESTRATOR',
+  ARGUS_SYSTEM: 'FORENSIQ_SYSTEM',
+  ARGUS_PLANNER_BRAIN: 'FORENSIQ_PLANNER_BRAIN',
+  ARGUS_EXECUTOR: 'FORENSIQ_EXECUTOR',
+  ARGUS: 'FORENSIQ',
+};
+
+function resolveAuditDisplayActor(evt) {
+  if (evt?.display_actor) return evt.display_actor;
+  const raw = evt?.actor || 'UNKNOWN';
+  if (LEGACY_ACTOR_LABELS[raw]) return LEGACY_ACTOR_LABELS[raw];
+  if (raw.startsWith('ARGUS_')) return `FORENSIQ_${raw.slice('ARGUS_'.length)}`;
+  return raw;
+}
+
 export default function AuditTrailView({ activeCase, auditEvents: propEvents, orchestratorResults }) {
   const [verificationResult, setVerificationResult] = useState(null);
   const [isVerifying, setIsVerifying] = useState(false);
@@ -55,8 +72,25 @@ export default function AuditTrailView({ activeCase, auditEvents: propEvents, or
     }
   };
 
-  const isChainValid = verificationResult?.verified === true;
-  const isChainTampered = verificationResult?.verified === false;
+  const chainStatus = verificationResult?.chain_status;
+  const isPureValid = chainStatus === 'VALID' || chainStatus === 'EMPTY' || (verificationResult?.verified === true && !chainStatus);
+  const isPartialLegacy = chainStatus === 'PARTIALLY_VERIFIED_LEGACY';
+  const isLegacyOnly = chainStatus === 'LEGACY_UNCHAINED';
+  const isChainTampered = !isPureValid && !isPartialLegacy && !isLegacyOnly && verificationResult?.verified === false;
+
+  const bannerStyle = isPureValid
+    ? 'bg-emerald-950/40 border-emerald-800/80 text-emerald-300'
+    : isPartialLegacy || isLegacyOnly
+    ? 'bg-amber-950/35 border-amber-700/70 text-amber-200'
+    : 'bg-rose-950/50 border-rose-800 text-rose-300';
+
+  const bannerTitle = isPureValid
+    ? 'AUDIT TRAIL CRYPTOGRAPHICALLY VERIFIED'
+    : isPartialLegacy
+    ? 'HASH CHAIN VERIFIED (LEGACY UNCHAINED RECORDS PRESENT)'
+    : isLegacyOnly
+    ? 'LEGACY AUDIT RECORDS PRESERVED (PRE-HASH SCHEMA)'
+    : 'AUDIT TRAIL INTEGRITY FAILURE / TAMPER DETECTED';
 
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-md space-y-6 font-mono text-xs">
@@ -84,34 +118,49 @@ export default function AuditTrailView({ activeCase, auditEvents: propEvents, or
 
       {/* Verification Status Banner */}
       {verificationResult && (
-        <div
-          className={`p-4 rounded-xl border flex flex-col md:flex-row items-start md:items-center justify-between gap-3 ${
-            isChainValid
-              ? 'bg-emerald-950/40 border-emerald-800/80 text-emerald-300'
-              : 'bg-rose-950/50 border-rose-800 text-rose-300'
-          }`}
-        >
-          <div className="flex items-center space-x-3">
-            {isChainValid ? (
-              <ShieldCheck className="w-6 h-6 text-emerald-400 shrink-0" />
+        <div className={`p-4 rounded-xl border flex flex-col md:flex-row items-start md:items-center justify-between gap-3 ${bannerStyle}`}>
+          <div className="flex items-start space-x-3">
+            {isPureValid ? (
+              <ShieldCheck className="w-6 h-6 text-emerald-400 shrink-0 mt-0.5" />
+            ) : isPartialLegacy || isLegacyOnly ? (
+              <ShieldCheck className="w-6 h-6 text-amber-400 shrink-0 mt-0.5" />
             ) : (
-              <ShieldAlert className="w-6 h-6 text-rose-400 shrink-0" />
+              <ShieldAlert className="w-6 h-6 text-rose-400 shrink-0 mt-0.5" />
             )}
-            <div>
-              <h4 className="font-bold text-sm">
-                {isChainValid ? 'AUDIT TRAIL CRYPTOGRAPHICALLY VERIFIED' : 'AUDIT TRAIL INTEGRITY FAILURE / TAMPER DETECTED'}
-              </h4>
-              <p className="text-[11px] font-sans opacity-90 mt-0.5">
+            <div className="space-y-1">
+              <h4 className="font-bold text-sm">{bannerTitle}</h4>
+              <p className="text-[11px] font-sans opacity-90">
                 {verificationResult.message ||
-                  (isChainValid
+                  (isPureValid
                     ? `Verified ${verificationResult.verified_count ?? events.length} audit records in sequence without hash breaks.`
                     : `Hash mismatch or broken sequence detected: ${verificationResult.error || 'Chain integrity compromised.'}`)}
               </p>
+              {Array.isArray(verificationResult.limitations) && verificationResult.limitations.length > 0 && (
+                <p className="text-[10px] font-sans opacity-80">
+                  Note: {verificationResult.limitations[0]}
+                </p>
+              )}
+              {isChainTampered && verificationResult.chained_records !== undefined && (
+                <p className="text-[10px] font-mono opacity-90">
+                  Sequence errors: {verificationResult.sequence_errors ?? 0} • Linkage errors: {verificationResult.linkage_errors ?? 0} • Hash mismatches: {verificationResult.hash_mismatches ?? 0}
+                </p>
+              )}
             </div>
           </div>
 
-          <div className="text-right text-[11px] shrink-0 font-mono">
-            <span>Verified Count: <strong className="text-white">{verificationResult.verified_count ?? events.length}</strong></span>
+          <div className="text-left md:text-right text-[11px] shrink-0 font-mono space-y-0.5">
+            <div>
+              Chained Verified:{' '}
+              <strong className="text-white">
+                {verificationResult.valid_chained_records ?? verificationResult.verified_count ?? 0}
+                {verificationResult.chained_records !== undefined ? ` / ${verificationResult.chained_records}` : ''}
+              </strong>
+            </div>
+            {(verificationResult.legacy_unchained_records ?? 0) > 0 && (
+              <div className="text-[10px] opacity-85">
+                Legacy Unchained: <strong className="text-white">{verificationResult.legacy_unchained_records}</strong>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -143,10 +192,20 @@ export default function AuditTrailView({ activeCase, auditEvents: propEvents, or
                     </div>
 
                     <div>
-                      <div className="flex items-center space-x-2">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <span className="font-bold text-cyan-300">{evt.event_type}</span>
                         <span className="text-slate-600">•</span>
-                        <span className="text-slate-400">Actor: <strong className="text-slate-200">{evt.actor}</strong></span>
+                        <span className="text-slate-400">
+                          Actor: <strong className="text-slate-200">{resolveAuditDisplayActor(evt)}</strong>
+                        </span>
+                        {(evt.is_legacy_actor || evt.actor === 'ARGUS' || evt.actor?.startsWith('ARGUS_')) && (
+                          <span
+                            title="Historical audit record preserved verbatim in cryptographic hash chain"
+                            className="px-1.5 py-0.5 rounded bg-slate-800/80 border border-slate-700 text-[10px] text-slate-400 font-medium"
+                          >
+                            Historical
+                          </span>
+                        )}
                       </div>
                       <span className="text-[10px] text-slate-500">{evt.timestamp}</span>
                     </div>

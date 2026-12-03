@@ -57,8 +57,15 @@ class EvidenceGroundedLead(BaseModel):
     # Priority, Confidence, & Documented Rationale
     priority: str = LeadPriority.MEDIUM  # HIGH, MEDIUM, LOW
     priority_rationale: str
-    confidence: float = 0.85
+    confidence: float = 0.75
+    confidence_level: str = "MODERATE"  # HIGH, MODERATE, LOW (qualitative evidentiary strength)
     confidence_rationale: str
+    confidence_methodology: str = (
+        "Qualitative rubric: HIGH = directly observed in primary artifact(s) with exact line provenance "
+        "and independently corroborated across multiple local sources (scoped strictly to local observations); "
+        "MODERATE = directly observed artifact(s) where execution outcome, attribution, or causal link depends on unrecorded evidence; "
+        "LOW = single-source observation lacking cross-artifact context."
+    )
 
     # Review Status & Audit
     human_review_status: str = "PENDING_REVIEW"  # PENDING_REVIEW, ACCEPTED_FOR_INVESTIGATION, REQUESTED_MORE_EVIDENCE, MODIFIED_HYPOTHESIS, REJECTED

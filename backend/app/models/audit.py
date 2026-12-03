@@ -11,7 +11,7 @@ class AuditEvent(Base):
     case_id = Column(String(36), ForeignKey("cases.id", ondelete="CASCADE"), nullable=False, index=True)
     sequence_number = Column(Integer, nullable=False, default=0, index=True)
     event_type = Column(String(100), nullable=False) # e.g. CASE_CREATED, EVIDENCE_UPLOADED, GOAL_ADDED, INVESTIGATION_STARTED
-    actor = Column(String(100), nullable=False) # e.g. INVESTIGATOR, ARGUS_SYSTEM
+    actor = Column(String(100), nullable=False) # e.g. INVESTIGATOR, FORENSIQ_SYSTEM
     details = Column(JSON, default=dict, nullable=False)
     timestamp = Column(DateTime, default=datetime.utcnow, nullable=False)
     previous_hash = Column(String(64), nullable=True) # Genesis block has '0'*64 or None

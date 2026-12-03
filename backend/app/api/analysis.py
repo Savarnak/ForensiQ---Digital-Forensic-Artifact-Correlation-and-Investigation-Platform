@@ -45,6 +45,7 @@ async def get_case_gaps_and_contradictions(
             "file_path": e.file_path,
             "file_type": e.file_type,
             "mime_type": e.mime_type,
+            "hash_sha256": e.hash_sha256,
             "extracted_metadata": e.extracted_metadata
         }
         for e in evidence_items

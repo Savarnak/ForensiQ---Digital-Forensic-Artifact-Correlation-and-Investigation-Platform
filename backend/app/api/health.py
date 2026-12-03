@@ -27,7 +27,7 @@ async def check_health():
         "llm_provider": settings.LLM_PROVIDER,
         "database": {
             "status": "ready",
-            "type": "sqlite" if not settings.DATABASE_URL or "sqlite" in settings.DATABASE_URL else "postgresql"
+            "type": "sqlite" if settings.get_database_url().startswith("sqlite") else "postgresql"
         },
         "services": {
             "neo4j": {

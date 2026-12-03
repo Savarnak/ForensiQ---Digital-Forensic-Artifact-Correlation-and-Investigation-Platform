@@ -1,4 +1,6 @@
+import asyncio
 import os
+import ntpath
 import re
 import uuid
 import shutil
@@ -108,6 +110,193 @@ class EvidenceService:
         return target_path
 
     @staticmethod
+    def _is_s3_backend() -> bool:
+        return (settings.EVIDENCE_STORAGE_BACKEND or "local").strip().lower() == "s3"
+
+    @staticmethod
+    def _get_s3_client():
+        import boto3
+        return boto3.client(
+            "s3",
+            endpoint_url=settings.S3_ENDPOINT_URL,
+            region_name=settings.S3_REGION,
+            aws_access_key_id=settings.S3_ACCESS_KEY_ID,
+            aws_secret_access_key=settings.S3_SECRET_ACCESS_KEY,
+        )
+
+    @staticmethod
+    def _validate_identity_match(basename: str, expected_filename: Optional[str], evidence_id: Optional[str]) -> bool:
+        if not basename:
+            return False
+        if evidence_id and "_" in basename:
+            prefix, remainder = basename.split("_", 1)
+            if len(prefix) == 36 and prefix != evidence_id:
+                logger.warning(f"Security rejection: Evidence ID '{evidence_id}' mismatch with path prefix '{prefix}'.")
+                return False
+            if expected_filename and remainder.lower() != expected_filename.strip().lower():
+                logger.warning(f"Security rejection: Filename mismatch '{remainder}' != '{expected_filename}'.")
+                return False
+        elif expected_filename and basename.lower() != expected_filename.strip().lower():
+            clean_exp = EvidenceService.sanitize_filename(expected_filename).lower()
+            if not (basename.lower() == clean_exp or basename.lower().endswith("_" + clean_exp)):
+                return False
+        return True
+
+    @staticmethod
+    def download_s3_object_to_cache(
+        object_key: str,
+        expected_sha256: Optional[str] = None,
+        evidence_id: Optional[str] = None,
+        expected_filename: Optional[str] = None,
+    ) -> Tuple[Optional[str], Dict[str, Any]]:
+        """
+        Downloads an S3 object to local EVIDENCE_CACHE_PATH and independently verifies SHA-256.
+        Never substitutes another file on 404/403 or hash mismatch.
+        """
+        normalized_key = str(object_key or "").replace("\\", "/").lstrip("/")
+        parts = [p for p in normalized_key.split("/") if p]
+        if not parts or ".." in parts:
+            return None, {"status": "MISSING_OR_UNSAFE", "resolved_path": None}
+
+        basename = parts[-1]
+        if not EvidenceService._validate_identity_match(basename, expected_filename, evidence_id):
+            return None, {"status": "MISSING_OR_UNSAFE", "resolved_path": None}
+
+        cache_base = os.path.abspath(settings.EVIDENCE_CACHE_PATH)
+        os.makedirs(cache_base, exist_ok=True)
+        cached_path = os.path.abspath(os.path.join(cache_base, *parts))
+        if not (cached_path.startswith(cache_base + os.sep) or cached_path == cache_base):
+            return None, {"status": "MISSING_OR_UNSAFE", "resolved_path": None}
+
+        if os.path.isfile(cached_path):
+            disk_hash = EvidenceService.calculate_file_sha256(cached_path)
+            if not expected_sha256 or disk_hash == expected_sha256:
+                return cached_path, {"status": "OK", "resolved_path": cached_path, "cache_hit": True}
+            EvidenceService.safe_remove_file(cached_path)
+
+        os.makedirs(os.path.dirname(cached_path), exist_ok=True)
+        try:
+            s3 = EvidenceService._get_s3_client()
+            resp = s3.get_object(Bucket=settings.S3_BUCKET_NAME, Key=normalized_key)
+            body = resp["Body"].read()
+        except Exception as err:
+            logger.warning(f"S3 object retrieval failed for '{normalized_key}': {err}")
+            return None, {"status": "MISSING_OR_UNSAFE", "resolved_path": None, "error": str(err)}
+
+        with open(cached_path, "wb") as f:
+            f.write(body)
+
+        disk_hash = EvidenceService.calculate_file_sha256(cached_path)
+        if expected_sha256 and disk_hash != expected_sha256:
+            EvidenceService.safe_remove_file(cached_path)
+            logger.error(
+                f"INTEGRITY ALERT: S3 object '{normalized_key}' hash mismatch! "
+                f"Expected {expected_sha256}, got {disk_hash}."
+            )
+            return None, {
+                "status": "HASH_MISMATCH",
+                "resolved_path": None,
+                "expected_sha256": expected_sha256,
+                "disk_sha256": disk_hash,
+            }
+
+        return cached_path, {"status": "OK", "resolved_path": cached_path, "cache_hit": False}
+
+    @staticmethod
+    def resolve_accessible_path(
+        file_path: str,
+        expected_filename: Optional[str] = None,
+        evidence_id: Optional[str] = None,
+        expected_sha256: Optional[str] = None,
+    ) -> Optional[str]:
+        """
+        Resolves an evidence file path safely across OS environments and S3 object storage
+        without path traversal or silent substitution of another artifact.
+        """
+        if not file_path:
+            return None
+        normalized_slashes = str(file_path).replace("\\", "/")
+        path_parts = [p for p in normalized_slashes.split("/") if p]
+        if ".." in path_parts:
+            logger.warning(f"Security rejection: Path traversal segment detected in evidence path '{file_path}'.")
+            return None
+
+        if os.path.exists(file_path) and os.path.isfile(file_path):
+            return file_path
+
+        basename = ntpath.basename(normalized_slashes)
+        if not EvidenceService._validate_identity_match(basename, expected_filename, evidence_id):
+            return None
+
+        abs_base = os.path.abspath(settings.EVIDENCE_STORAGE_PATH)
+        candidate = os.path.abspath(os.path.join(abs_base, basename))
+        if (candidate.startswith(abs_base + os.sep) or candidate == abs_base) and os.path.isfile(candidate):
+            return candidate
+
+        if EvidenceService._is_s3_backend():
+            cached_path, _ = EvidenceService.download_s3_object_to_cache(
+                normalized_slashes,
+                expected_sha256=expected_sha256,
+                evidence_id=evidence_id,
+                expected_filename=expected_filename,
+            )
+            return cached_path
+
+        return None
+
+    @staticmethod
+    def read_text_artifact(
+        ev: Dict[str, Any],
+        allow_placeholder_name_fallback: bool = False,
+    ) -> Tuple[Optional[str], Dict[str, Any]]:
+        """
+        Centralized safe text artifact reader for forensic engines and orchestration agents.
+        Enforces path safety, rejects traversal, preserves missing-file behavior without
+        substituting another artifact, and verifies SHA-256 whenever hash_sha256 is provided.
+        """
+        cached = ev.get("text_content") or ev.get("extracted_text") or ""
+        fname = ev.get("file_name") or ev.get("filename")
+        if cached and not (allow_placeholder_name_fallback and fname and cached == fname):
+            return cached, {"status": "CACHED"}
+
+        fpath = ev.get("file_path") or ""
+        if not fpath:
+            return None, {"status": "NO_PATH"}
+
+        ev_id = ev.get("id") or ev.get("evidence_id")
+        resolved = EvidenceService.resolve_accessible_path(
+            fpath,
+            expected_filename=fname,
+            evidence_id=ev_id,
+            expected_sha256=ev.get("hash_sha256"),
+        )
+        if not resolved:
+            logger.warning(f"Evidence file missing or blocked from unsafe path: '{fpath}' (id={ev_id})")
+            return None, {"status": "MISSING_OR_UNSAFE", "resolved_path": None}
+
+        expected_hash = ev.get("hash_sha256")
+        if expected_hash:
+            disk_hash = EvidenceService.calculate_file_sha256(resolved)
+            if disk_hash != expected_hash:
+                logger.error(
+                    f"INTEGRITY ALERT: Evidence {ev_id or fname} hash mismatch on read! "
+                    f"Expected {expected_hash}, got {disk_hash}."
+                )
+                return None, {
+                    "status": "HASH_MISMATCH",
+                    "resolved_path": resolved,
+                    "expected_sha256": expected_hash,
+                    "disk_sha256": disk_hash,
+                }
+
+        try:
+            with open(resolved, "r", encoding="utf-8", errors="ignore") as f:
+                return f.read(), {"status": "OK", "resolved_path": resolved}
+        except Exception as err:
+            logger.warning(f"Failed to read evidence file '{resolved}': {err}")
+            return None, {"status": "READ_ERROR", "error": str(err)}
+
+    @staticmethod
     def calculate_file_sha256(file_path: str) -> str:
         """Calculates SHA-256 hash of a file on disk in streaming chunks."""
         hasher = hashlib.sha256()
@@ -150,9 +339,14 @@ class EvidenceService:
         verifying the original evidence SHA-256 beforehand.
         Returns: (working_copy_path, hash_valid)
         """
-        original_path = evidence.file_path
-        if not os.path.exists(original_path):
-            raise FileNotFoundError(f"Original evidence file '{original_path}' not found on storage.")
+        original_path = EvidenceService.resolve_accessible_path(
+            evidence.file_path,
+            expected_filename=evidence.file_name,
+            evidence_id=evidence.id,
+            expected_sha256=evidence.hash_sha256,
+        )
+        if not original_path:
+            raise FileNotFoundError(f"Original evidence file '{evidence.file_path}' not found on storage.")
 
         # Pre-analysis integrity check
         current_hash = EvidenceService.calculate_file_sha256(original_path)
@@ -229,29 +423,42 @@ class EvidenceService:
         # 5. Ingestion SHA-256 Hash Calculation
         ingestion_hash = hashlib.sha256(content).hexdigest()
 
-        # 6. Resolve Safe Destination Path
-        os.makedirs(settings.EVIDENCE_STORAGE_PATH, exist_ok=True)
+        # 6. Resolve Safe Destination Path & Persist Bytes (Local or S3 Object Storage)
         file_id = str(uuid.uuid4())
-        saved_filepath = EvidenceService.resolve_safe_storage_path(
-            settings.EVIDENCE_STORAGE_PATH, file_id, sanitized_filename
-        )
-
-        # 7. Write to Disk
-        with open(saved_filepath, "wb") as f:
-            f.write(content)
-
-        # 8. Post-Storage Integrity Verification
-        stored_hash = EvidenceService.calculate_file_sha256(saved_filepath)
-        if stored_hash != ingestion_hash:
-            # Storage corruption detected; remove corrupted file immediately using safe cleanup
-            EvidenceService.safe_remove_file(saved_filepath)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Forensic integrity failure: Stored file hash does not match ingestion hash."
+        if EvidenceService._is_s3_backend():
+            object_key = f"cases/{case_id}/evidence/{file_id}_{sanitized_filename}"
+            s3 = EvidenceService._get_s3_client()
+            await asyncio.to_thread(
+                s3.put_object,
+                Bucket=settings.S3_BUCKET_NAME,
+                Key=object_key,
+                Body=content,
+                ContentType=file.content_type or "application/octet-stream",
+            )
+            saved_filepath = object_key
+            stored_hash = ingestion_hash
+        else:
+            os.makedirs(settings.EVIDENCE_STORAGE_PATH, exist_ok=True)
+            saved_filepath = EvidenceService.resolve_safe_storage_path(
+                settings.EVIDENCE_STORAGE_PATH, file_id, sanitized_filename
             )
 
-        # 9. Apply Read-Only Safeguard on Master Evidence File
-        EvidenceService.set_readonly_protection(saved_filepath)
+            # 7. Write to Disk
+            with open(saved_filepath, "wb") as f:
+                f.write(content)
+
+            # 8. Post-Storage Integrity Verification
+            stored_hash = EvidenceService.calculate_file_sha256(saved_filepath)
+            if stored_hash != ingestion_hash:
+                # Storage corruption detected; remove corrupted file immediately using safe cleanup
+                EvidenceService.safe_remove_file(saved_filepath)
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Forensic integrity failure: Stored file hash does not match ingestion hash."
+                )
+
+            # 9. Apply Read-Only Safeguard on Master Evidence File
+            EvidenceService.set_readonly_protection(saved_filepath)
 
         # 10. Persist Record in Database
         evidence = Evidence(
@@ -299,7 +506,14 @@ class EvidenceService:
         if not ev:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evidence not found.")
 
-        if not os.path.exists(ev.file_path):
+        resolved_path = await asyncio.to_thread(
+            EvidenceService.resolve_accessible_path,
+            ev.file_path,
+            ev.file_name,
+            ev.id,
+            ev.hash_sha256,
+        )
+        if not resolved_path:
             return {
                 "evidence_id": ev.id,
                 "file_name": ev.file_name,
@@ -309,7 +523,7 @@ class EvidenceService:
                 "disk_hash": None
             }
 
-        disk_hash = EvidenceService.calculate_file_sha256(ev.file_path)
+        disk_hash = EvidenceService.calculate_file_sha256(resolved_path)
         is_intact = (disk_hash == ev.hash_sha256)
 
         return {

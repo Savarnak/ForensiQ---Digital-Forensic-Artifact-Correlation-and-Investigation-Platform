@@ -95,7 +95,7 @@ async def human_review_node(state: CaseState) -> CaseState:
 
     state.audit_events.append({
         "event_type": "HUMAN_REVIEW_FLAGGED",
-        "actor": "ARGUS_LANGGRAPH_BRAIN",
+        "actor": "FORENSIQ_LANGGRAPH_ORCHESTRATOR",
         "details": {
             "proposed_leads_count": len(state.proposed_leads),
             "summary": summary

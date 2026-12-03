@@ -65,6 +65,7 @@ async def run_investigation(
             "file_path": e.file_path,
             "file_type": e.file_type,
             "mime_type": e.mime_type,
+            "hash_sha256": e.hash_sha256,
             "extracted_metadata": e.extracted_metadata
         }
         for e in evidence_items
@@ -106,6 +107,8 @@ async def run_investigation(
         res_data = t_dict.get("result")
         if res_data:
             res_data = json.loads(json.dumps(res_data, default=str))
+        if t_dict.get("task_type") and isinstance(res_data, dict):
+            res_data.setdefault("task_type", t_dict.get("task_type"))
 
         task_db = InvestigationTask(
             investigation_run_id=run_id,
@@ -144,19 +147,48 @@ async def run_investigation(
             )
             db.add(finding_db)
 
-    # 8. Persist Generated Leads into SQL DB
+    # 8. Persist Generated Leads into SQL DB (preserving any existing human-reviewed decisions)
     proposed_leads = final_state_dict.get("proposed_leads", [])
     created_leads = []
 
-    # Delete previous leads for this case to avoid stale IDs on re-runs
-    await db.execute(delete(Lead).filter(Lead.case_id == case_id))
+    existing_leads_res = await db.execute(select(Lead).filter(Lead.case_id == case_id))
+    existing_leads = existing_leads_res.scalars().all()
+    reviewed_by_title = {}
+    for ex in existing_leads:
+        st_ex = ex.status.value if hasattr(ex.status, "value") else str(ex.status)
+        if ex.reviewed_at is not None or st_ex != "PENDING_REVIEW":
+            reviewed_by_title[ex.title] = ex
+        else:
+            await db.delete(ex)
 
     for l in proposed_leads:
+        title = l.get("title")
+        if title in reviewed_by_title:
+            preserved = reviewed_by_title[title]
+            if not preserved.analysis_details and l.get("analysis_details"):
+                preserved.analysis_details = l.get("analysis_details")
+            created_leads.append({
+                "id": preserved.id,
+                "lead_id": preserved.id,
+                "case_id": case_id,
+                "title": preserved.title,
+                "summary": preserved.summary,
+                "priority": preserved.priority,
+                "status": preserved.status.value if hasattr(preserved.status, "value") else str(preserved.status),
+                "confidence": preserved.confidence,
+                "supporting_evidence": preserved.supporting_evidence_ids or [],
+                "supporting_findings": preserved.supporting_findings or [],
+                "reasoning_factors": preserved.reasoning_factors or [],
+                "next_recommended_actions": preserved.next_recommended_actions or [],
+                "disclaimer": preserved.disclaimer,
+            })
+            continue
+
         target_lead_id = l.get("lead_id") or l.get("id") or str(uuid.uuid4())
         lead_db = Lead(
             id=target_lead_id,
             case_id=case_id,
-            title=l.get("title"),
+            title=title,
             summary=l.get("summary"),
             priority=l.get("priority", "MEDIUM"),
             status=LeadStatus.PENDING_REVIEW,
@@ -166,6 +198,7 @@ async def run_investigation(
             reasoning_factors=l.get("reasoning_factors") or l.get("reasoning_chain") or [],
             reasoning_chain=l.get("reasoning_chain", []),
             next_recommended_actions=l.get("next_recommended_actions") or l.get("recommended_next_action") or [],
+            analysis_details=l.get("analysis_details") or {},
             disclaimer=l.get("disclaimer", "Investigative aid provided for officer/analyst review. Does not constitute a determination of guilt or administrative finding.")
         )
         db.add(lead_db)
@@ -196,13 +229,15 @@ async def run_investigation(
     entity_db_map = {}
 
     for n in nodes_list:
-        orig_node_id = n.get("id") or str(uuid.uuid4())
+        orig_node_id = str(n.get("id") or n.get("name") or uuid.uuid4())
+        if orig_node_id in entity_db_map:
+            continue
         ent_id = f"{case_id}_{orig_node_id}"
         entity_db = Entity(
             id=ent_id,
             case_id=case_id,
-            entity_type=n.get("label", "ENTITY").upper(),
-            name=n.get("name", "Unknown Entity"),
+            entity_type=str(n.get("entity_type") or n.get("type") or n.get("label") or "ENTITY").upper(),
+            name=n.get("name", orig_node_id),
             identifier=orig_node_id,
             properties=n.get("properties", {})
         )
@@ -210,22 +245,48 @@ async def run_investigation(
         entity_db_map[orig_node_id] = entity_db
 
     for e in edges_list:
-        src = e.get("source")
-        tgt = e.get("target")
-        if src in entity_db_map and tgt in entity_db_map:
-            rel_db = Relationship(
-                id=str(uuid.uuid4()),
-                case_id=case_id,
-                source_entity_id=entity_db_map[src].id,
-                target_entity_id=entity_db_map[tgt].id,
-                relationship_type=e.get("relationship", "ASSOCIATED_WITH"),
-                confidence=e.get("confidence", 0.90),
-                properties={
-                    "supporting_evidence": e.get("supporting_evidence", []),
-                    "disclaimer": e.get("disclaimer")
-                }
-            )
-            db.add(rel_db)
+        src = str(e.get("source") or "").strip()
+        tgt = str(e.get("target") or "").strip()
+        if not src or not tgt:
+            continue
+        for ep_id in (src, tgt):
+            if ep_id not in entity_db_map:
+                ep_db = Entity(
+                    id=f"{case_id}_{ep_id}",
+                    case_id=case_id,
+                    entity_type="ENTITY",
+                    name=ep_id,
+                    identifier=ep_id,
+                    properties={}
+                )
+                db.add(ep_db)
+                entity_db_map[ep_id] = ep_db
+
+        rel_type = e.get("relationship") or e.get("relationship_type") or "ASSOCIATED_WITH"
+        rel_db = Relationship(
+            id=str(uuid.uuid4()),
+            case_id=case_id,
+            source_entity_id=entity_db_map[src].id,
+            target_entity_id=entity_db_map[tgt].id,
+            relationship_type=rel_type,
+            confidence=e.get("confidence", 0.90),
+            properties={
+                "classification": e.get("classification"),
+                "category": e.get("category"),
+                "evidence_source": e.get("evidence_source"),
+                "source_artifact": e.get("source_artifact"),
+                "source_line_reference": e.get("source_line_reference"),
+                "timestamp": e.get("timestamp"),
+                "timestamp_raw": e.get("timestamp_raw"),
+                "confidence_level": e.get("confidence_level"),
+                "description": e.get("description"),
+                "derivation_method": e.get("derivation_method"),
+                "verification_status": e.get("verification_status"),
+                "supporting_evidence": e.get("supporting_evidence", []),
+                "disclaimer": e.get("disclaimer")
+            }
+        )
+        db.add(rel_db)
 
     # 9. Update Investigation Run Status & Summary
     investigation_run_db.status = "COMPLETED"
@@ -239,7 +300,7 @@ async def run_investigation(
             db=db,
             case_id=case_id,
             event_type=ae.get("event_type", "ORCHESTRATION_EVENT"),
-            actor=ae.get("actor", "ARGUS_LANGGRAPH_BRAIN"),
+            actor=ae.get("actor", "FORENSIQ_LANGGRAPH_ORCHESTRATOR"),
             details=ae.get("details", {})
         )
 
@@ -268,7 +329,8 @@ async def run_investigation(
                 "nodes": final_state_dict.get("knowledge_graph_nodes", []),
                 "edges": final_state_dict.get("knowledge_graph_edges", [])
             },
-            "timeline_events": final_state_dict.get("timeline_events", [])
+            "timeline_events": final_state_dict.get("timeline_events", []),
+            "undated_activity": final_state_dict.get("undated_activity", [])
         },
         "leads": created_leads,
         "audit_events": audit_events_list,
@@ -276,12 +338,18 @@ async def run_investigation(
     }
 
 @router.get("/results/{case_id}")
-async def get_orchestrator_results(case_id: str, db: AsyncSession = Depends(get_db)):
-    # 1. Fetch Case
-    case_res = await db.execute(select(Case).filter(Case.id == case_id))
-    case_obj = case_res.scalars().first()
-    if not case_obj:
-        raise HTTPException(status_code=404, detail="Case not found.")
+async def get_orchestrator_results(
+    case_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    # 1. Fetch Authorized Case
+    case_obj = await AuthorizationService.get_authorized_case(
+        db=db,
+        case_id=case_id,
+        user=current_user,
+        require_investigator_ownership=False
+    )
 
     # 2. Fetch Latest Investigation Run for case
     run_res = await db.execute(
@@ -331,108 +399,177 @@ async def get_orchestrator_results(case_id: str, db: AsyncSession = Depends(get_
                 "provenance": f.provenance
             })
 
-    # 5. Fetch Leads for case
-    leads_res = await db.execute(
-        select(Lead).filter(Lead.case_id == case_id).order_by(Lead.created_at.desc())
-    )
-    leads_data = [
-        {
-            "id": l.id,
-            "lead_id": l.id,
-            "case_id": l.case_id,
-            "title": l.title,
-            "priority": l.priority or "MEDIUM",
-            "summary": l.summary,
-            "status": l.status.value if hasattr(l.status, "value") else str(l.status),
-            "confidence": l.confidence,
-            "supporting_evidence": l.supporting_evidence_ids or [],
-            "supporting_findings": l.supporting_findings or [],
-            "reasoning_factors": l.reasoning_factors or [],
-            "next_recommended_actions": l.next_recommended_actions or [],
-            "disclaimer": getattr(l, "disclaimer", "Investigative aid provided for officer/analyst review.")
-        }
-        for l in leads_res.scalars().all()
-    ]
+    # 5. Fetch Leads for case (reconciled & serialized consistently)
+    from app.services.lead_service import LeadService
+    reconciled_leads = await LeadService.ensure_case_leads_reconciled(db, case_obj)
+    leads_data = [LeadService.serialize_lead(l) for l in reconciled_leads]
 
     # 6. Reconstruct Graph & Timeline correlations from findings/evidence
     ev_res = await db.execute(select(Evidence).filter(Evidence.case_id == case_id))
-    ev_list = [{"id": e.id, "file_name": e.file_name, "file_type": e.file_type} for e in ev_res.scalars().all()]
+    ev_list = [
+        {"id": e.id, "file_name": e.file_name, "file_path": e.file_path, "file_type": e.file_type, "hash_sha256": e.hash_sha256}
+        for e in ev_res.scalars().all()
+    ]
 
     from app.correlation.fusion_service import IntelligenceFusionService
+    from app.correlation.forensic_relationship_engine import ForensicRelationshipCorrelationEngine
     from app.evidence.timeline_engine import TimelineEngine
     import os
 
-    synthetic_dir = "./data/synthetic_cases/case_001" if os.path.exists("./data/synthetic_cases/case_001") else None
+    synthetic_dir = (
+        "./data/synthetic_cases/case_001"
+        if case_obj.case_number == "CASE-2026-CYGNUS" and os.path.exists("./data/synthetic_cases/case_001")
+        else None
+    )
 
-    # Check for persisted entities/relationships in DB
-    ent_res = await db.execute(select(Entity).filter(Entity.case_id == case_id))
-    db_entities = ent_res.scalars().all()
-    rel_res = await db.execute(select(Relationship).filter(Relationship.case_id == case_id))
-    db_relationships = rel_res.scalars().all()
+    is_linux_case = LeadService.is_linux_forensic_case(case_obj, ev_list)
 
-    total_entities_count = len(db_entities)
-    total_relationships_count = len(db_relationships)
-
-    # Safe visual capping for initial graph view to prevent browser lockup on massive datasets (e.g. CASE-003)
-    # Users should leverage the paginated /api/cases/{case_id}/relationships endpoint for full exploration
+    # Safe visual capping for initial graph view to prevent browser lockup on large datasets
     MAX_GRAPH_NODES = 250
     MAX_GRAPH_EDGES = 500
+    rejected_relationships_count = 0
 
-    if db_entities:
-        sampled_entities = db_entities[:MAX_GRAPH_NODES]
-        sampled_ent_ids = {ent.id for ent in sampled_entities}
-        graph_nodes = [
-            {
-                "id": ent.identifier or ent.id,
-                "label": ent.entity_type.title(),
-                "name": ent.name,
-                "properties": ent.properties
-            }
-            for ent in sampled_entities
-        ]
-        ent_id_to_ident = {ent.id: (ent.identifier or ent.id) for ent in sampled_entities}
+    if is_linux_case:
+        linux_entities = ForensicRelationshipCorrelationEngine.extract_entities(ev_list)
+        linux_rel_res = ForensicRelationshipCorrelationEngine.generate_relationships(
+            evidence_items=ev_list,
+            case_id=case_id,
+            include_extended=True
+        )
+        verified_rels = linux_rel_res.get("relationships", [])
+        rejected_relationships_count = linux_rel_res.get("total_rejected", 0)
 
-        # Filter edges between sampled nodes, capping at MAX_GRAPH_EDGES
-        sampled_relationships = [
-            r for r in db_relationships
-            if r.source_entity_id in sampled_ent_ids and r.target_entity_id in sampled_ent_ids
-        ][:MAX_GRAPH_EDGES]
+        # Ensure any entity referenced by a verified relationship is included as a node
+        node_ids_seen = {str(n["id"]) for n in linux_entities}
+        for r in verified_rels:
+            for ep_name, ep_type in ((r.source_entity, r.source_entity_type), (r.target_entity, r.target_entity_type)):
+                if ep_name not in node_ids_seen:
+                    cat = ep_type or "ENTITY"
+                    linux_entities.append({
+                        "id": ep_name,
+                        "label": cat.title(),
+                        "name": ep_name,
+                        "type": cat,
+                        "entity_type": cat,
+                        "source_artifact": r.source_artifact,
+                        "line_reference": r.source_line_reference,
+                        "properties": {
+                            "category": cat,
+                            "source_artifact": r.source_artifact,
+                            "line_reference": r.source_line_reference,
+                            "verification_status": r.verification_status
+                        }
+                    })
+                    node_ids_seen.add(ep_name)
 
+        graph_nodes = linux_entities[:MAX_GRAPH_NODES]
         graph_edges = [
             {
-                "source": ent_id_to_ident.get(r.source_entity_id, r.source_entity_id),
-                "target": ent_id_to_ident.get(r.target_entity_id, r.target_entity_id),
+                "id": r.relationship_id,
+                "source": r.source_entity,
+                "target": r.target_entity,
                 "relationship": r.relationship_type,
+                "relationship_type": r.relationship_type,
+                "classification": r.classification,
+                "category": r.category,
+                "evidence_source": r.evidence_source,
+                "source_artifact": r.source_artifact,
+                "source_line_reference": r.source_line_reference,
+                "timestamp": r.timestamp,
+                "timestamp_raw": r.timestamp_raw,
                 "confidence": r.confidence,
-                "supporting_evidence": r.properties.get("supporting_evidence", [])
+                "confidence_level": r.confidence_level,
+                "description": r.description,
+                "derivation_method": r.derivation_method,
+                "verification_status": r.verification_status,
+                "supporting_evidence": [{
+                    "artifact": r.source_artifact,
+                    "line_reference": r.source_line_reference,
+                    "evidence_source": r.evidence_source,
+                    "timestamp": r.timestamp_raw or r.timestamp
+                }]
             }
-            for r in sampled_relationships
+            for r in verified_rels[:MAX_GRAPH_EDGES]
         ]
+        total_entities_count = len(linux_entities)
+        total_relationships_count = len(verified_rels)
     else:
-        nodes = IntelligenceFusionService.resolve_entities(raw_findings, ev_list)
-        fusion_results = IntelligenceFusionService.detect_relationships_and_correlations(raw_findings, ev_list, nodes)
-        graph_nodes = fusion_results.get("nodes", [])[:MAX_GRAPH_NODES]
-        graph_edges = fusion_results.get("edges", [])[:MAX_GRAPH_EDGES]
-        total_entities_count = len(fusion_results.get("nodes", []))
-        total_relationships_count = len(fusion_results.get("edges", []))
+        # Check for persisted entities/relationships in DB
+        ent_res = await db.execute(select(Entity).filter(Entity.case_id == case_id))
+        db_entities = ent_res.scalars().all()
+        rel_res = await db.execute(select(Relationship).filter(Relationship.case_id == case_id))
+        db_relationships = rel_res.scalars().all()
+
+        total_entities_count = len(db_entities)
+        total_relationships_count = len(db_relationships)
+
+        if db_entities:
+            sampled_entities = db_entities[:MAX_GRAPH_NODES]
+            sampled_ent_ids = {ent.id for ent in sampled_entities}
+            graph_nodes = [
+                {
+                    "id": ent.identifier or ent.id,
+                    "label": ent.entity_type.title(),
+                    "name": ent.name,
+                    "properties": ent.properties
+                }
+                for ent in sampled_entities
+            ]
+            ent_id_to_ident = {ent.id: (ent.identifier or ent.id) for ent in sampled_entities}
+
+            sampled_relationships = [
+                r for r in db_relationships
+                if r.source_entity_id in sampled_ent_ids and r.target_entity_id in sampled_ent_ids
+            ][:MAX_GRAPH_EDGES]
+
+            graph_edges = [
+                {
+                    "source": ent_id_to_ident.get(r.source_entity_id, r.source_entity_id),
+                    "target": ent_id_to_ident.get(r.target_entity_id, r.target_entity_id),
+                    "relationship": r.relationship_type,
+                    "confidence": r.confidence,
+                    "supporting_evidence": r.properties.get("supporting_evidence", [])
+                }
+                for r in sampled_relationships
+            ]
+        else:
+            nodes = IntelligenceFusionService.resolve_entities(raw_findings, ev_list)
+            fusion_results = IntelligenceFusionService.detect_relationships_and_correlations(raw_findings, ev_list, nodes)
+            graph_nodes = fusion_results.get("nodes", [])[:MAX_GRAPH_NODES]
+            graph_edges = fusion_results.get("edges", [])[:MAX_GRAPH_EDGES]
+            total_entities_count = len(fusion_results.get("nodes", []))
+            total_relationships_count = len(fusion_results.get("edges", []))
 
     # 5.5 Fetch Persisted Audit Events for case_id
     audit_res = await db.execute(
         select(AuditEvent).filter(AuditEvent.case_id == case_id).order_by(AuditEvent.timestamp.desc())
     )
     audit_events_data = [
-        {
-            "id": ae.id,
-            "case_id": ae.case_id,
-            "event_type": ae.event_type,
-            "actor": ae.actor,
-            "details": ae.details,
-            "timestamp": ae.timestamp.isoformat() if hasattr(ae.timestamp, "isoformat") else str(ae.timestamp)
-        }
+        AuditService.serialize_event(ae, include_chain=False)
         for ae in audit_res.scalars().all()
     ]
 
-    timeline_results = TimelineEngine.build_timeline(ev_list, raw_findings, synthetic_dir)
+    from app.services.lead_service import LeadService
+    from app.evidence.forensic_timeline_engine import ForensicTimelineEngine
+
+    undated_timeline_events = []
+    if LeadService.is_linux_forensic_case(case_obj, ev_list):
+        recon_tl = ForensicTimelineEngine.reconstruct_from_artifacts(ev_list, case_id=case_id)
+        dated_tl = [
+            {
+                **de.model_dump(),
+                "timestamp": de.event_timestamp,
+                "description": de.normalized_description,
+                "source_evidence": de.source_filename,
+            }
+            for de in recon_tl.get("dated_events", [])
+        ]
+        undated_timeline_events = [ue.model_dump() for ue in recon_tl.get("undated_events", [])]
+        timeline_results = {"timeline": dated_tl}
+    else:
+        timeline_results = TimelineEngine.build_timeline(ev_list, raw_findings, synthetic_dir)
+
+    total_timeline_count = len(timeline_results.get("timeline", [])) + len(undated_timeline_events)
 
     # 5.6 Reconstruct Agent Telemetry and Execution Logs from InvestigationTasks & AuditTrail
     execution_logs_data = []
@@ -445,9 +582,14 @@ async def get_orchestrator_results(case_id: str, db: AsyncSession = Depends(get_
         status_val = t.get("status", "COMPLETED")
         execution_logs_data.append(f"[{tool}] {obj} -> Status: {status_val}")
 
-    # Check for INVESTIGATION_COMPLETED audit event
+    # Check for INVESTIGATION_COMPLETED and ANOMALIES_DETECTED audit events
     completed_audit = next((ae for ae in audit_events_data if ae.get("event_type") == "INVESTIGATION_COMPLETED"), None)
     total_duration = completed_audit.get("details", {}).get("duration_seconds") if completed_audit else None
+    anomalies_audit = next((ae for ae in audit_events_data if ae.get("event_type") == "ANOMALIES_DETECTED"), None)
+    anomaly_details = (anomalies_audit.get("details") or {}) if anomalies_audit else {}
+    reported_anomalies_count = anomaly_details.get("anomalies_count", 0)
+    reported_gaps_count = anomaly_details.get("gaps_count", 0)
+    reported_contradictions_count = anomaly_details.get("contradictions_count", 0)
 
     # Synthesize accurate agentic telemetry records from real run tasks
     task_tools = set(t.get("tool_name") for t in tasks_data)
@@ -478,24 +620,41 @@ async def get_orchestrator_results(case_id: str, db: AsyncSession = Depends(get_
         },
         {
             "agent_name": "TimelineReconstructionAgent",
-            "status": "COMPLETED" if len(timeline_results.get("timeline", [])) > 0 else "SKIPPED",
+            "status": "COMPLETED" if total_timeline_count > 0 else "SKIPPED",
             "role": "Temporal Event Sequencing & Normalization",
-            "events_reconstructed": len(timeline_results.get("timeline", [])),
-            "output_summary": f"Reconstructed {len(timeline_results.get('timeline', []))} chronological timeline events." if len(timeline_results.get('timeline', [])) > 0 else "No timeline events extracted (task dispatch omitted in planner)."
+            "events_reconstructed": total_timeline_count,
+            "output_summary": (
+                f"Reconstructed {len(timeline_results.get('timeline', []))} dated chronological events and {len(undated_timeline_events)} undated shell entries."
+                if total_timeline_count > 0
+                else "No timeline events extracted (task dispatch omitted in planner)."
+            )
         },
         {
             "agent_name": "CorrelationAgent",
             "status": "COMPLETED" if total_relationships_count > 0 else "SKIPPED",
             "role": "Cross-Artifact Relational Graph Fusion",
             "relationships_discovered": total_relationships_count,
-            "output_summary": f"Synthesized {total_relationships_count} total relationships across evidence sources."
+            "rejected_attempts": rejected_relationships_count,
+            "output_summary": (
+                f"Established {total_relationships_count} evidence-backed forensic relationships across Linux artifacts ({rejected_relationships_count} unsupported links rejected)."
+                if is_linux_case
+                else f"Synthesized {total_relationships_count} total relationships across evidence sources."
+            )
         },
         {
             "agent_name": "AnomalyDetectionAgent",
             "status": "COMPLETED",
             "role": "Heuristic Outlier Detection & Replanning Gate",
             "replanning_cycles": 1,
-            "output_summary": "Evaluated cross-source artifacts; executed dynamic replanning evaluation."
+            "anomalies_count": reported_anomalies_count,
+            "gaps_count": reported_gaps_count,
+            "contradictions_count": reported_contradictions_count,
+            "records_produced": reported_contradictions_count,
+            "records_produced_meaning": "evidence_contradictions",
+            "output_summary": (
+                f"Detected {reported_anomalies_count} forensic anomalies, {reported_gaps_count} evidence gaps, and "
+                f"{reported_contradictions_count} timestamp contradictions; executed dynamic replanning evaluation."
+            )
         },
         {
             "agent_name": "LeadGenerationAgent",
@@ -534,7 +693,8 @@ async def get_orchestrator_results(case_id: str, db: AsyncSession = Depends(get_
                 "is_sampled": total_entities_count > MAX_GRAPH_NODES or total_relationships_count > MAX_GRAPH_EDGES,
                 "pagination_api": f"/api/cases/{case_id}/relationships"
             },
-            "timeline_events": timeline_results.get("timeline", [])
+            "timeline_events": timeline_results.get("timeline", []),
+            "undated_activity": undated_timeline_events
         },
         "leads": leads_data,
         "audit_events": audit_events_data,

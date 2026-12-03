@@ -19,91 +19,59 @@ router = APIRouter(prefix="/leads", tags=["Leads & Human-in-the-Loop Review"])
 
 class HumanReviewPayload(BaseModel):
     investigator_id: Optional[str] = Field(None, json_schema_extra={"example": "OFFICER-7781"})
-    reason: Optional[str] = Field(None, json_schema_extra={"example": "Geotag cross-reference verified with cell tower CDR logs."})
+    reason: Optional[str] = Field(None, json_schema_extra={"example": "Verified against case forensic artifacts."})
 
 class LeadResponseSchema(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
+    lead_id: Optional[str] = None
     case_id: str
     title: str
     summary: str
     priority: str
     status: str
     confidence: float
+    confidence_level: Optional[str] = None
+    confidence_rationale: Optional[str] = None
+    confidence_methodology: Optional[str] = None
     supporting_evidence_ids: List[Any]
+    supporting_evidence: List[Any] = Field(default_factory=list)
     supporting_findings: List[Any]
+    directly_established_facts: List[Any] = Field(default_factory=list)
+    inferences: List[Any] = Field(default_factory=list)
+    unknowns_and_limitations: List[Any] = Field(default_factory=list)
+    alternative_explanations: List[Any] = Field(default_factory=list)
+    exact_source_line_references: List[Any] = Field(default_factory=list)
+    investigative_hypothesis: Optional[str] = None
     reasoning_factors: List[Any]
     reasoning_chain: List[Any]
     next_recommended_actions: List[Any]
+    recommended_next_action: List[Any] = Field(default_factory=list)
     disclaimer: str
     provenance_type: str = "HUMAN_INVESTIGATOR_DECISION"
     created_at: datetime
-    reviewed_at: Optional[datetime]
-    reviewed_by: Optional[str]
-    reviewer_notes: Optional[str]
+    reviewed_at: Optional[datetime] = None
+    reviewed_by: Optional[str] = None
+    reviewer_notes: Optional[str] = None
 
 @router.get("/case/{case_id}", response_model=List[LeadResponseSchema])
-async def list_case_leads(case_id: str, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Lead).filter(Lead.case_id == case_id).order_by(Lead.created_at.desc()))
-    leads = result.scalars().all()
-    out = []
+async def list_case_leads(
+    case_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    case_obj = await AuthorizationService.get_authorized_case(
+        db=db,
+        case_id=case_id,
+        user=current_user,
+        require_investigator_ownership=False
+    )
 
-    # If database has existing leads, map them
-    for l in leads:
-        st = l.status.value if hasattr(l.status, "value") else str(l.status)
-        prov = "HUMAN_INVESTIGATOR_DECISION" if l.reviewed_at else "AI_GENERATED_RECOMMENDATION"
-        out.append(LeadResponseSchema(
-            id=l.id,
-            case_id=l.case_id,
-            title=l.title,
-            summary=l.summary,
-            priority=l.priority or "MEDIUM",
-            status=st,
-            confidence=l.confidence,
-            supporting_evidence_ids=l.supporting_evidence_ids or [],
-            supporting_findings=l.supporting_findings or [],
-            reasoning_factors=l.reasoning_factors or [],
-            reasoning_chain=l.reasoning_chain or [],
-            next_recommended_actions=l.next_recommended_actions or [],
-            disclaimer=getattr(l, "disclaimer", LEAD_DISCLAIMER_TEXT),
-            provenance_type=prov,
-            created_at=l.created_at,
-            reviewed_at=l.reviewed_at,
-            reviewed_by=l.reviewed_by,
-            reviewer_notes=l.reviewer_notes
-        ))
+    from app.services.lead_service import LeadService
 
-    # If case has only 1 broad legacy candidate lead (or 0), synthesize grounded leads
-    if len(out) <= 1:
-        from app.models.evidence import Evidence
-        from app.evidence.forensic_lead_engine import ForensicLeadSynthesisEngine
-        ev_res = await db.execute(select(Evidence).filter(Evidence.case_id == case_id))
-        ev_items = [{"id": e.id, "file_name": e.file_name, "file_path": e.file_path} for e in ev_res.scalars().all()]
-        synth_res = ForensicLeadSynthesisEngine.synthesize_leads(ev_items, case_id=case_id)
-
-        for sl in synth_res.get("leads", []):
-            # Check if not already in out
-            if not any(sl.lead_title == x.title for x in out):
-                out.append(LeadResponseSchema(
-                    id=sl.lead_id,
-                    case_id=case_id,
-                    title=sl.lead_title,
-                    summary=sl.plain_english_summary,
-                    priority=sl.priority,
-                    status="PENDING_REVIEW",
-                    confidence=sl.confidence,
-                    supporting_evidence_ids=sl.evidence_references,
-                    supporting_findings=sl.supporting_observations,
-                    reasoning_factors=sl.directly_established_facts,
-                    reasoning_chain=sl.inferences,
-                    next_recommended_actions=sl.recommended_investigative_actions,
-                    disclaimer=sl.disclaimer,
-                    provenance_type="AI_GENERATED_RECOMMENDATION",
-                    created_at=datetime.utcnow()
-                ))
-
-    return out
+    leads = await LeadService.ensure_case_leads_reconciled(db, case_obj)
+    return [LeadResponseSchema(**LeadService.serialize_lead(l)) for l in leads]
 
 async def _process_human_decision(
     lead_id: str,
@@ -179,26 +147,11 @@ async def _process_human_decision(
 
     logger.info(f"[Human-in-the-Loop] Lead {lead_id} status transitioned from {prev_status} -> {new_status} by {actor_name}")
 
-    return LeadResponseSchema(
-        id=lead.id,
-        case_id=lead.case_id,
-        title=lead.title,
-        summary=lead.summary,
-        priority=lead.priority or "MEDIUM",
-        status=new_status,
-        confidence=lead.confidence,
-        supporting_evidence_ids=lead.supporting_evidence_ids or [],
-        supporting_findings=lead.supporting_findings or [],
-        reasoning_factors=lead.reasoning_factors or [],
-        reasoning_chain=lead.reasoning_chain or [],
-        next_recommended_actions=lead.next_recommended_actions or [],
-        disclaimer=getattr(lead, "disclaimer", LEAD_DISCLAIMER_TEXT),
-        provenance_type="HUMAN_INVESTIGATOR_DECISION",
-        created_at=lead.created_at,
-        reviewed_at=lead.reviewed_at,
-        reviewed_by=lead.reviewed_by,
-        reviewer_notes=lead.reviewer_notes
-    )
+    from app.services.lead_service import LeadService
+
+    payload_dict = LeadService.serialize_lead(lead)
+    payload_dict["provenance_type"] = "HUMAN_INVESTIGATOR_DECISION"
+    return LeadResponseSchema(**payload_dict)
 
 @router.post("/{lead_id}/approve", response_model=LeadResponseSchema)
 async def approve_lead(

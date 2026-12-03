@@ -94,11 +94,27 @@ class LeadEngine:
         leads: List[InvestigativeLead] = []
         logger.info(f"Generating candidate investigative leads for Case ID: {case_id}...")
 
+        if not evidence_items:
+            return leads
+
         evidence_sources = list(set(
             e.get("file_name") for e in evidence_items if e.get("file_name")
         ))
+        lower_sources = {s.lower() for s in evidence_sources}
+        file_types = {(e.get("file_type") or "").upper() for e in evidence_items}
 
-        # 1. Lead 1: Primary Cross-Evidence Account & Device Correlation
+        has_cdr_evidence = (
+            "CDR" in file_types
+            or "CALL_LOG" in file_types
+            or any("call" in s or "cdr" in s for s in lower_sources)
+        )
+        has_gps_or_image_evidence = (
+            "GPS_LOG" in file_types
+            or "IMAGE" in file_types
+            or any("gps" in s or s.endswith((".jpg", ".jpeg", ".png")) for s in lower_sources)
+        )
+
+        # 1. Lead 1: Primary Cross-Evidence Account & Artifact Correlation
         has_device = any(r.get("relationship") in ["USES", "SUPPORTED_BY"] for r in relationships) or len(evidence_items) >= 2
         has_location = any(r.get("relationship") == "LOCATED_AT" for r in relationships) or any("GPS" in str(t.get("location")) for t in timeline_events if t.get("location"))
         has_gap = len(evidence_gaps) > 0 or len(contradictions) > 0
@@ -112,20 +128,33 @@ class LeadEngine:
             has_gap_or_conflict=has_gap
         )
 
+        summary_clauses = [f"Analyzed {len(evidence_items)} evidence files and {len(findings)} findings."]
+        if has_gps_or_image_evidence and has_cdr_evidence:
+            summary_clauses.append("Identified cross-source linkage across account handles, call/CDR logs, device geotags, and timeline events.")
+        elif has_gps_or_image_evidence:
+            summary_clauses.append("Identified cross-source linkage across account handles, image/location metadata, and timeline events.")
+        else:
+            summary_clauses.append("Identified cross-source linkage across account handles, extracted entities, and timeline events.")
+
+        next_actions = [
+            "Review knowledge graph relationships and timeline events in ForensiQ Dashboard",
+            "Conduct follow-up deep extraction on available digital evidence",
+        ]
+        if has_cdr_evidence and has_gps_or_image_evidence:
+            next_actions.append("Verify cell tower CDR records against device GPS logs")
+        elif has_gps_or_image_evidence:
+            next_actions.append("Inspect image EXIF metadata and GPS logs for coordinate corroboration")
+
         leads.append(InvestigativeLead(
             case_id=case_id,
-            title=f"Cross-Source Evidence Correlation & Handle Linkage",
+            title="Cross-Source Evidence Correlation & Handle Linkage",
             priority=priority1,
-            summary=f"Analyzed {len(evidence_items)} evidence files and {len(findings)} findings. Identified cross-source linkage linking target handle communications, device geotags, and timeline events.",
+            summary=" ".join(summary_clauses),
             confidence=conf1,
             supporting_evidence=[{"file_name": s} for s in evidence_sources[:4]],
             supporting_findings=[{"tool_name": f.get("tool_name"), "evidence_id": f.get("evidence_id")} for f in findings[:5]],
             reasoning_factors=factors1 if factors1 else ["Cross-source correlation across uploaded case artifacts"],
-            recommended_next_action=[
-                "Review knowledge graph relationships and timeline events in ForensiQ Dashboard",
-                "Conduct follow-up deep extraction on secondary digital evidence",
-                "Verify cell tower CDR records against device GPS logs"
-            ],
+            recommended_next_action=next_actions,
             status="PENDING_REVIEW"
         ))
 

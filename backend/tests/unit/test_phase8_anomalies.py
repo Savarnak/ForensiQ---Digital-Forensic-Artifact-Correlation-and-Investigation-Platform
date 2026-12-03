@@ -107,3 +107,35 @@ def test_network_command_anomaly():
     assert anom.anomaly_category == AnomalyCategory.NETWORK_ACTIVITY
     assert "192.168.1.50" in anom.title
     assert "test-server" in anom.title
+
+
+@pytest.mark.asyncio
+async def test_detect_anomalies_node_telemetry_separates_counters():
+    from app.orchestrator.state import CaseState
+    from app.orchestrator.brain_graph import detect_anomalies_node
+
+    state = CaseState(
+        case_id="case-anom-telemetry",
+        case_number="CASE-ANOM-TEL",
+        investigation_goal="Detect anomalies",
+        evidence_items=[
+            {
+                "source_path": "03-extracted/etc/passwd",
+                "file_name": "passwd",
+                "text_content": "student:x:1000:1000:Student:/home/student:/bin/bash\n"
+            },
+            {
+                "source_path": "03-extracted/var/log/auth.log",
+                "file_name": "auth.log",
+                "text_content": "Sep 11 10:21:44 ubuntu sshd[1244]: Failed password for unknown user test\n"
+            }
+        ]
+    )
+    out = await detect_anomalies_node(state)
+    tel = next(t for t in out.agent_telemetry if t["agent_name"] == "AnomalyDetectionAgent")
+    assert tel["anomalies_count"] == 1
+    assert tel["contradictions_count"] == 0
+    assert tel["records_produced"] == 0
+    assert tel["records_produced_meaning"] == "evidence_contradictions"
+    assert "gaps_count" in tel
+    assert "1 forensic anomalies" in tel["output_summary"]

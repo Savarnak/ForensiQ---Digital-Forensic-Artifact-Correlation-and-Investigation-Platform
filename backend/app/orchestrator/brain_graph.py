@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 import asyncio
 from app.services.telemetry_broadcaster import telemetry_broadcaster
 
-def _record_agent_telemetry(state: CaseState, agent_name: str, start_time: float, start_iso: str, input_summary: str, output_summary: str, records_count: int, status: str = "COMPLETED", error: str = None, replanning: bool = False):
+def _record_agent_telemetry(state: CaseState, agent_name: str, start_time: float, start_iso: str, input_summary: str, output_summary: str, records_count: int, status: str = "COMPLETED", error: str = None, replanning: bool = False, extra_metrics: dict = None):
     end_time = time.time()
     end_iso = datetime.now(timezone.utc).isoformat()
     duration = round(end_time - start_time, 4)
@@ -40,6 +40,8 @@ def _record_agent_telemetry(state: CaseState, agent_name: str, start_time: float
         "error": error,
         "replanning_event": replanning
     }
+    if extra_metrics:
+        telemetry_item.update(extra_metrics)
     state.agent_telemetry.append(telemetry_item)
     state.execution_logs.append(f"[{agent_name}] Status: {status} | Duration: {duration}s | Produced: {records_count} records | {output_summary}")
 
@@ -194,22 +196,31 @@ async def extract_entities_node(state: CaseState) -> CaseState:
 
 async def reconstruct_timeline_node(state: CaseState) -> CaseState:
     """OBSERVE: Chronologically sequence extracted temporal markers."""
-    _broadcast_agent_start(state, "TimelineReconstructionAgent", "Inspecting findings for temporal markers across evidence artifacts.")
+    _broadcast_agent_start(state, "TimelineReconstructionAgent", "Inspecting evidence and dispatched timeline tasks for temporal events.")
     start_t = time.time()
     start_iso = datetime.now(timezone.utc).isoformat()
-    init_events = len(state.timeline_events)
+    init_events = len(state.timeline_events) + len(state.undated_activity)
     try:
         state = await TimelineReconstructionAgent.reconstruct_timeline(state)
-        new_events = len(state.timeline_events) - init_events
-        status = "COMPLETED" if new_events > 0 else "SKIPPED"
+        total_events = len(state.timeline_events) + len(state.undated_activity)
+        new_events = total_events - init_events
+        has_timeline_task = any(
+            getattr(t, "task_type", "") == "TIMELINE_RECONSTRUCTION" or t.tool_name == "TimelineExtractor"
+            for t in state.tasks
+        )
+        status = "COMPLETED" if (total_events > 0 or has_timeline_task) else "SKIPPED"
         _record_agent_telemetry(
             state=state,
             agent_name="TimelineReconstructionAgent",
             start_time=start_t,
             start_iso=start_iso,
-            input_summary=f"Inspecting findings for temporal markers across evidence artifacts.",
-            output_summary=f"Reconstructed {new_events} chronological events." if new_events > 0 else "No temporal timeline tasks dispatched or parseable in active batch (SKIPPED).",
-            records_count=new_events,
+            input_summary=f"Inspecting evidence items and {sum(1 for t in state.tasks if getattr(t, 'task_type', '') == 'TIMELINE_RECONSTRUCTION')} TIMELINE_RECONSTRUCTION task(s).",
+            output_summary=(
+                f"Reconstructed {len(state.timeline_events)} dated events and {len(state.undated_activity)} undated shell activities."
+                if total_events > 0
+                else ("Timeline reconstruction executed; 0 parseable temporal events found." if has_timeline_task else "No temporal timeline tasks dispatched or parseable in active batch (SKIPPED).")
+            ),
+            records_count=max(new_events, total_events),
             status=status
         )
     except Exception as e:
@@ -266,12 +277,14 @@ async def detect_anomalies_node(state: CaseState) -> CaseState:
     _broadcast_agent_start(state, "AnomalyDetectionAgent", f"Detecting temporal/evidential anomalies across {len(state.knowledge_graph_edges)} edges.")
     start_t = time.time()
     start_iso = datetime.now(timezone.utc).isoformat()
-    init_anomalies = len(state.evidence_contradictions)
+    init_contradictions = len(state.evidence_contradictions)
     try:
         state = await AnomalyDetectionAgent.detect_anomalies(state)
         state.iteration_count += 1
 
-        new_anomalies = len(state.evidence_contradictions) - init_anomalies
+        contradictions_count = len(state.evidence_contradictions) - init_contradictions
+        anomalies_count = len(state.detected_anomalies)
+        gaps_count = len(state.evidence_gaps)
 
         # Assess if additional investigative cycle is justified
         unprocessed_text = any(
@@ -288,11 +301,17 @@ async def detect_anomalies_node(state: CaseState) -> CaseState:
             replanning = True
             log_msg = f"[Dynamic Loop] Replanning triggered: Evidence gaps justify iteration {state.iteration_count + 1}."
             state.execution_logs.append(log_msg)
-            out_summary = f"Flagged {new_anomalies} anomalies. Triggered replanning loop (Iteration {state.iteration_count + 1})."
+            out_summary = (
+                f"Detected {anomalies_count} forensic anomalies, {gaps_count} evidence gaps, and "
+                f"{contradictions_count} contradictions. Triggered replanning loop (Iteration {state.iteration_count + 1})."
+            )
         else:
             state.needs_additional_investigation = False
             state.execution_logs.append("[Dynamic Loop] Evidence evaluation sufficient. Proceeding to lead generation.")
-            out_summary = f"Identified {new_anomalies} anomalies. Evidence evaluation complete."
+            out_summary = (
+                f"Detected {anomalies_count} forensic anomalies, {gaps_count} evidence gaps, and "
+                f"{contradictions_count} contradictions. Evidence evaluation complete."
+            )
 
         _record_agent_telemetry(
             state=state,
@@ -301,9 +320,15 @@ async def detect_anomalies_node(state: CaseState) -> CaseState:
             start_iso=start_iso,
             input_summary=f"Evaluated {len(state.knowledge_graph_edges)} relationships and {len(state.raw_findings)} findings.",
             output_summary=out_summary,
-            records_count=new_anomalies,
+            records_count=contradictions_count,
             status="COMPLETED",
-            replanning=replanning
+            replanning=replanning,
+            extra_metrics={
+                "anomalies_count": anomalies_count,
+                "gaps_count": gaps_count,
+                "contradictions_count": contradictions_count,
+                "records_produced_meaning": "evidence_contradictions",
+            },
         )
     except Exception as e:
         _record_agent_telemetry(
@@ -340,6 +365,7 @@ async def replan_investigation_node(state: CaseState) -> CaseState:
                 existing_keys.add(key)
                 state.tasks.append(TaskStep(
                     task_id=f"TASK-{task_counter:03d}",
+                    task_type="TIMELINE_RECONSTRUCTION",
                     tool_name=tool.name,
                     objective=f"Extract chronological events from '{ev.get('file_name', 'evidence')}'",
                     evidence_id=ev.get("id"),
@@ -407,7 +433,7 @@ async def prepare_human_review_node(state: CaseState) -> CaseState:
     state.execution_logs.append(f"[Orchestrator] {summary}")
     state.audit_events.append({
         "event_type": "HUMAN_REVIEW_PREPARED",
-        "actor": "ARGUS_LANGGRAPH_ORCHESTRATOR",
+        "actor": "FORENSIQ_LANGGRAPH_ORCHESTRATOR",
         "details": {
             "leads_count": len(state.proposed_leads),
             "iterations": state.iteration_count
@@ -415,7 +441,7 @@ async def prepare_human_review_node(state: CaseState) -> CaseState:
     })
     state.audit_events.append({
         "event_type": "HUMAN_REVIEW_FLAGGED",
-        "actor": "ARGUS_LANGGRAPH_ORCHESTRATOR",
+        "actor": "FORENSIQ_LANGGRAPH_ORCHESTRATOR",
         "details": {
             "leads_count": len(state.proposed_leads)
         }

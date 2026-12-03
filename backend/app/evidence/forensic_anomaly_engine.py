@@ -23,6 +23,7 @@ from app.parsers.linux.auth_parser import AuthLogParser
 from app.parsers.linux.syslog_parser import SyslogParser
 from app.parsers.linux.bash_history_parser import BashHistoryParser
 from app.parsers.linux.hosts_parser import HostsParser
+from app.services.evidence_service import EvidenceService
 from app.core.logging import logger
 
 
@@ -50,14 +51,7 @@ class ForensicAnomalyDetectionEngine:
         for ev in evidence_items:
             fpath = ev.get("file_path") or ""
             source_path = ev.get("source_path") or fpath or ev.get("file_name") or ""
-            content = ev.get("text_content") or ""
-
-            if not content and fpath and os.path.exists(fpath):
-                try:
-                    with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
-                        content = f.read()
-                except Exception as err:
-                    logger.warning(f"Error reading {fpath}: {err}")
+            content, _ = EvidenceService.read_text_artifact(ev)
 
             if content:
                 artifact_contents[source_path] = content

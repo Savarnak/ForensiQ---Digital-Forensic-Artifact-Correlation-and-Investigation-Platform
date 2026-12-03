@@ -3,12 +3,21 @@ import re
 from typing import List
 from app.tools.registry import BaseInvestigativeTool, ToolInputSchema, ToolOutputSchema, StandardizedFinding, register_tool
 
+
 @register_tool()
 class TimelineExtractor(BaseInvestigativeTool):
     name = "TimelineExtractor"
     description = "Parses timestamps, date expressions, chronological sequences, and event logs from evidence text to build timelines."
-    supported_input_types = ["TEXT", "CHAT_LOG", "TIMELINE", "DOCUMENT"]
+    supported_input_types = ["TEXT", "CHAT_LOG", "TIMELINE", "DOCUMENT", "LOG", "EVENT_LOG", "FILE", "CALL_LOG", "GPS_LOG"]
     capabilities = ["timeline_extraction", "temporal_analysis", "event_sequencing", "chronology"]
+
+    DATE_PATTERNS = [
+        r'\b\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)?\b',
+        r'\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2},? \d{4}(?: \d{1,2}:\d{2}(?::\d{2})?(?: ?[AP]M)?)?\b',
+        r'\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\b',
+        r'\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\b',
+        r'\b\d{1,2}/\d{1,2}/\d{4}\b',
+    ]
 
     async def execute(self, input_data: ToolInputSchema) -> ToolOutputSchema:
         start_time = time.time()
@@ -16,26 +25,26 @@ class TimelineExtractor(BaseInvestigativeTool):
         case_id = input_data.case_id
         evidence_id = input_data.evidence_id
 
-        # Patterns for ISO dates, standard dates, and time expressions
-        date_patterns = [
-            r'\b\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)?\b',
-            r'\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2},? \d{4}(?: \d{1,2}:\d{2}(?: ?[AP]M)?)?\b',
-            r'\b\d{1,2}/\d{1,2}/\d{4}\b'
-        ]
-
         extracted_events = []
-        for pattern in date_patterns:
-            matches = re.finditer(pattern, text, re.IGNORECASE)
-            for m in matches:
-                ts = m.group(0)
-                start_idx = max(0, m.start() - 40)
-                end_idx = min(len(text), m.end() + 60)
-                snippet = text[start_idx:end_idx].strip()
+        seen = set()
 
-                extracted_events.append({
-                    "timestamp": ts,
-                    "context": snippet
-                })
+        for line_num, line in enumerate(text.splitlines(), start=1):
+            line_str = line.strip()
+            if not line_str:
+                continue
+            for pattern in self.DATE_PATTERNS:
+                m = re.search(pattern, line_str, re.IGNORECASE)
+                if m:
+                    ts = m.group(0)
+                    key = (line_num, ts)
+                    if key not in seen:
+                        seen.add(key)
+                        extracted_events.append({
+                            "timestamp": ts,
+                            "line_number": line_num,
+                            "context": line_str[:240],
+                        })
+                    break
 
         findings: List[StandardizedFinding] = []
         for event in extracted_events:
@@ -47,9 +56,12 @@ class TimelineExtractor(BaseInvestigativeTool):
                 entity=event["timestamp"],
                 attribute="event_timestamp",
                 value=event,
-                confidence=0.88,
+                confidence=0.90,
                 source_tool=self.name,
-                supporting_evidence={"context_snippet": event["context"]}
+                supporting_evidence={
+                    "line_reference": f"Line {event['line_number']}",
+                    "context_snippet": event["context"],
+                },
             ))
 
         return ToolOutputSchema(
@@ -58,8 +70,8 @@ class TimelineExtractor(BaseInvestigativeTool):
             findings_extracted=len(findings),
             data={
                 "events_count": len(findings),
-                "timeline_events": [f.value for f in findings]
+                "timeline_events": [f.value for f in findings],
             },
             findings=findings,
-            execution_time_ms=(time.time() - start_time) * 1000
+            execution_time_ms=(time.time() - start_time) * 1000,
         )

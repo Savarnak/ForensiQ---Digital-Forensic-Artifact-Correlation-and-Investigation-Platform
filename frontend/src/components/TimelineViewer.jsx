@@ -33,11 +33,19 @@ export default function TimelineViewer({ timelineEvents }) {
             <div className="absolute -left-[31px] top-1.5 w-3 h-3 rounded-full bg-cyan-500 border-2 border-slate-900 group-hover:scale-125 transition" />
 
             <div className="bg-slate-950 border border-slate-850 hover:border-cyan-500/40 transition rounded-lg p-3.5 space-y-1">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-mono font-bold text-cyan-400">{evt.timestamp}</span>
-                <span className="text-[10px] px-2 py-0.5 rounded bg-slate-900 text-slate-400 border border-slate-800 font-mono">
-                  {evt.source_evidence || 'Evidence File'}
-                </span>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-xs font-mono font-bold text-cyan-400">{evt.timestamp || 'UNDATED'}</span>
+                <div className="flex items-center gap-1.5">
+                  {(evt.category || evt.event_type) && (
+                    <span className="text-[10px] px-2 py-0.5 rounded bg-cyan-950/60 text-cyan-300 border border-cyan-900 font-mono">
+                      {evt.category || evt.event_type}
+                    </span>
+                  )}
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-slate-900 text-slate-400 border border-slate-800 font-mono">
+                    {evt.source_evidence || evt.source_filename || 'Evidence File'}
+                    {evt.source_line || evt.source_line_reference ? ` (${evt.source_line || evt.source_line_reference})` : ''}
+                  </span>
+                </div>
               </div>
               <h4 className="text-xs font-semibold text-slate-100">{evt.title}</h4>
               <p className="text-xs text-slate-300">{evt.description}</p>

@@ -1,9 +1,9 @@
 ﻿import React, { useState, useEffect } from 'react';
 import {
-  Clock, AlertTriangle, Calendar, Filter, FileText, ArrowRight,
-  Shield, CheckCircle, Terminal, Search, ChevronRight, X, Info
+  Clock, AlertTriangle, FileText,
+  Terminal, Search, ChevronRight, X, Info
 } from 'lucide-react';
-import { getAccessToken } from '../services/api';
+import { fetchTimeline as fetchTimelineApi } from '../services/api';
 
 export default function TimelineView({ activeCase, orchestratorResults }) {
   const [timelineData, setTimelineData] = useState({
@@ -25,34 +25,30 @@ export default function TimelineView({ activeCase, orchestratorResults }) {
     if (!caseId) return;
 
     let isMounted = true;
-    const fetchTimeline = async () => {
+    const loadTimeline = async () => {
       setIsLoading(true);
       try {
-        const token = getAccessToken() || localStorage.getItem('access_token');
-        const headers = token ? { Authorization: `Bearer ${token}` } : {};
-        const response = await fetch(`/api/cases/${caseId}/timeline`, { headers });
-        if (!response.ok) throw new Error(`HTTP error ${response.status}`);
-        const data = await response.json();
+        const data = await fetchTimelineApi(caseId);
         if (isMounted && data) {
           setTimelineData({
             dated_events: data.dated_events || [],
             undated_activity: data.undated_activity || [],
-            total_dated: data.total_dated || (data.dated_events?.length || 0),
-            total_undated: data.total_undated || (data.undated_activity?.length || 0),
-            total_events: data.total_events || 0
+            total_dated: data.total_dated ?? (data.dated_events?.length || 0),
+            total_undated: data.total_undated ?? (data.undated_activity?.length || 0),
+            total_events: data.total_events ?? ((data.dated_events?.length || 0) + (data.undated_activity?.length || 0))
           });
         }
       } catch (err) {
         console.error('Failed to load timeline from API, checking orchestratorResults fallback:', err);
-        // Fallback to orchestratorResults if available
         const fallbackDated = orchestratorResults?.correlations?.timeline_events || [];
+        const fallbackUndated = orchestratorResults?.correlations?.undated_activity || [];
         if (isMounted) {
           setTimelineData({
             dated_events: fallbackDated,
-            undated_activity: [],
+            undated_activity: fallbackUndated,
             total_dated: fallbackDated.length,
-            total_undated: 0,
-            total_events: fallbackDated.length
+            total_undated: fallbackUndated.length,
+            total_events: fallbackDated.length + fallbackUndated.length
           });
         }
       } finally {
@@ -60,7 +56,7 @@ export default function TimelineView({ activeCase, orchestratorResults }) {
       }
     };
 
-    fetchTimeline();
+    loadTimeline();
     return () => { isMounted = false; };
   }, [caseId, orchestratorResults]);
 
@@ -96,7 +92,7 @@ export default function TimelineView({ activeCase, orchestratorResults }) {
               Forensic Master Timeline
             </h2>
             <p className="text-[11px] text-slate-400 font-sans">
-              Evidence-based chronological sequence â€¢ Case: {activeCase?.case_number || activeCase?.id}
+              Evidence-based chronological sequence • Case: {activeCase?.case_number || activeCase?.id}
             </p>
           </div>
         </div>
@@ -202,14 +198,22 @@ export default function TimelineView({ activeCase, orchestratorResults }) {
                       }`}>
                         {evt.event_type}
                       </span>
+                      {evt.category && (
+                        <span className="text-[10px] font-mono text-slate-400 bg-slate-950 border border-slate-800 px-1.5 py-0.5 rounded">
+                          {evt.category}
+                        </span>
+                      )}
                       {evt.actor && (
                         <span className="text-slate-400 font-mono text-[11px]">
                           actor: <strong className="text-slate-200">{evt.actor}</strong>
                         </span>
                       )}
-                      {evt.is_timestamp_ambiguous && (
-                        <span className="text-amber-400 text-[10px] bg-amber-950/50 border border-amber-800/80 px-1.5 py-0.2 rounded font-mono">
-                          Inferred Year {evt.inferred_year}
+                      {evt.is_timestamp_ambiguous && evt.inferred_year && (
+                        <span
+                          title={evt.inferred_year_basis || 'Year inferred from case metadata; timezone assumed UTC'}
+                          className="text-amber-400 text-[10px] bg-amber-950/50 border border-amber-800/80 px-1.5 py-0.2 rounded font-mono"
+                        >
+                          Inferred Year {evt.inferred_year} ({evt.timestamp_timezone || 'UTC'})
                         </span>
                       )}
                     </div>
@@ -239,7 +243,7 @@ export default function TimelineView({ activeCase, orchestratorResults }) {
               <strong>Undated Shell Activity Section</strong>
               <p className="text-[11px] text-amber-200/80 mt-0.5 font-sans">
                 These shell commands were recorded in interactive bash history (<code className="font-mono">.bash_history</code>) with strict sequence order.
-                Per digital forensic integrity rules, timestamps are never fabricated or inserted into an invented chronological sequence.
+                Per digital forensic integrity rules, timestamps are never fabricated, and recorded commands alone do not prove execution success.
               </p>
             </div>
           </div>
@@ -315,6 +319,16 @@ export default function TimelineView({ activeCase, orchestratorResults }) {
                 <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-850">
                   <span className="text-[10px] text-slate-500 block uppercase">Raw Artifact Timestamp</span>
                   <span className="text-slate-300">{selectedEvent.timestamp_raw || 'None'}</span>
+                </div>
+                <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-850">
+                  <span className="text-[10px] text-slate-500 block uppercase">Category / Precision / Timezone</span>
+                  <span className="text-slate-300">
+                    {selectedEvent.category || 'GENERAL'} • {selectedEvent.timestamp_precision || 'UNKNOWN'} ({selectedEvent.timestamp_timezone || 'UTC'})
+                  </span>
+                </div>
+                <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-850">
+                  <span className="text-[10px] text-slate-500 block uppercase">Verification Status</span>
+                  <span className="text-emerald-300">{selectedEvent.verification_status || 'DIRECTLY_OBSERVED'}</span>
                 </div>
                 <div className="bg-slate-950 p-2.5 rounded-lg border border-slate-850">
                   <span className="text-[10px] text-slate-500 block uppercase">Source File</span>

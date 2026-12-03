@@ -1,7 +1,7 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from typing import List, Dict, Any, Optional
+from typing import Optional
 import os
 
 from app.core.database import get_db
@@ -13,9 +13,10 @@ from app.models.finding import Finding
 from app.evidence.timeline_engine import TimelineEngine
 from app.evidence.forensic_timeline_engine import ForensicTimelineEngine
 from app.services.authorization_service import AuthorizationService
-from app.core.logging import logger
+from app.services.lead_service import LeadService
 
 router = APIRouter(prefix="/cases", tags=["Timeline Engine"])
+
 
 @router.get("/{case_id}/timeline")
 async def get_case_timeline(
@@ -23,7 +24,7 @@ async def get_case_timeline(
     category: Optional[str] = None,
     source_filename: Optional[str] = None,
     current_user: Optional[User] = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
 ):
     """
     GET /api/cases/{case_id}/timeline
@@ -33,13 +34,11 @@ async def get_case_timeline(
     if current_user:
         case_obj = await AuthorizationService.get_authorized_case(db=db, case_id=case_id, user=current_user)
     else:
-        # 1. Fetch Case
         case_res = await db.execute(select(Case).filter(Case.id == case_id))
         case_obj = case_res.scalars().first()
         if not case_obj:
             raise HTTPException(status_code=404, detail="Target case not found.")
 
-    # 2. Fetch Evidence
     ev_res = await db.execute(select(Evidence).filter(Evidence.case_id == case_id))
     evidence_items = ev_res.scalars().all()
     ev_list = [
@@ -50,27 +49,73 @@ async def get_case_timeline(
             "file_path": e.file_path,
             "file_type": e.file_type,
             "mime_type": e.mime_type,
-            "extracted_metadata": e.extracted_metadata
+            "hash_sha256": e.hash_sha256,
+            "extracted_metadata": e.extracted_metadata,
         }
         for e in evidence_items
     ]
 
-    # 3. Reconstruct via ForensicTimelineEngine
-    recon = ForensicTimelineEngine.reconstruct_from_artifacts(
-        evidence_items=ev_list,
-        case_id=case_id
-    )
+    is_linux = LeadService.is_linux_forensic_case(case_obj, ev_list)
 
-    dated = [e.model_dump() for e in recon.get("dated_events", [])]
-    undated = [e.model_dump() for e in recon.get("undated_events", [])]
+    if is_linux:
+        recon = ForensicTimelineEngine.reconstruct_from_artifacts(
+            evidence_items=ev_list,
+            case_id=case_id,
+        )
+        dated = [e.model_dump() for e in recon.get("dated_events", [])]
+        undated = [e.model_dump() for e in recon.get("undated_events", [])]
+        overlaps, gaps, conflicts = [], [], []
+        summary_msg = (
+            f"Reconstructed {len(dated)} dated events (sorted UTC) and "
+            f"{len(undated)} undated sequential shell entries from Linux forensic artifacts."
+        )
+    else:
+        # Check ForensicTimelineEngine first in case mixed text logs exist; fallback to TimelineEngine for synthetic cases
+        recon = ForensicTimelineEngine.reconstruct_from_artifacts(
+            evidence_items=ev_list,
+            case_id=case_id,
+        )
+        dated = [e.model_dump() for e in recon.get("dated_events", [])]
+        undated = [e.model_dump() for e in recon.get("undated_events", [])]
 
-    # Optional server-side filtering
+        finding_res = await db.execute(select(Finding).filter(Finding.case_id == case_id))
+        raw_findings = [
+            {"id": f.id, "evidence_id": f.evidence_id, "tool_name": f.tool_name, "content": f.content}
+            for f in finding_res.scalars().all()
+        ]
+        synthetic_dir = (
+            "./data/synthetic_cases/case_001"
+            if case_obj.case_number == "CASE-2026-CYGNUS" and os.path.exists("./data/synthetic_cases/case_001")
+            else None
+        )
+        tl_res = TimelineEngine.build_timeline(ev_list, raw_findings, synthetic_dir)
+        overlaps = tl_res.get("temporal_overlaps", [])
+        gaps = tl_res.get("suspicious_gaps", [])
+        conflicts = tl_res.get("conflicting_timestamps", [])
+        if not dated:
+            for item in tl_res.get("timeline", []):
+                dated.append({
+                    **item,
+                    "event_timestamp": item.get("timestamp"),
+                    "source_filename": item.get("source_evidence", "Evidence File"),
+                    "source_line_reference": "",
+                    "normalized_description": item.get("description"),
+                    "category": item.get("event_type", "SYSTEM_ACTIVITY"),
+                    "timestamp_timezone": "UTC",
+                    "timestamp_precision": "SECOND",
+                    "verification_status": "DIRECTLY_OBSERVED",
+                })
+        summary_msg = tl_res.get(
+            "analysis_summary",
+            f"Reconstructed {len(dated)} chronological timeline events.",
+        )
+
     if category:
-        dated = [e for e in dated if e.get("category", "").upper() == category.upper()]
-        undated = [e for e in undated if e.get("category", "").upper() == category.upper()]
+        dated = [e for e in dated if str(e.get("category", "")).upper() == category.upper()]
+        undated = [e for e in undated if str(e.get("category", "")).upper() == category.upper()]
     if source_filename:
-        dated = [e for e in dated if source_filename.lower() in e.get("source_filename", "").lower()]
-        undated = [e for e in undated if source_filename.lower() in e.get("source_filename", "").lower()]
+        dated = [e for e in dated if source_filename.lower() in str(e.get("source_filename", "")).lower()]
+        undated = [e for e in undated if source_filename.lower() in str(e.get("source_filename", "")).lower()]
 
     return {
         "status": "success",
@@ -82,5 +127,9 @@ async def get_case_timeline(
         "total_undated": len(undated),
         "dated_events": dated,
         "undated_activity": undated,
-        "timeline": dated,  # Backward compatibility
+        "timeline": dated,
+        "temporal_overlaps": overlaps,
+        "suspicious_gaps": gaps,
+        "conflicting_timestamps": conflicts,
+        "analysis_summary": summary_msg,
     }

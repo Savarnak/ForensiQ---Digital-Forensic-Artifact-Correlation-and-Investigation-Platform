@@ -11,7 +11,7 @@ async def understand_goal_node(state: CaseState) -> CaseState:
     # Audit log
     state.audit_events.append({
         "event_type": "GOAL_UNDERSTOOD",
-        "actor": "ARGUS_PLANNER_BRAIN",
+        "actor": "FORENSIQ_PLANNER_BRAIN",
         "details": {"goal": state.investigation_goal, "case_id": state.case_id}
     })
     return state
@@ -24,7 +24,7 @@ async def inspect_evidence_node(state: CaseState) -> CaseState:
     
     state.audit_events.append({
         "event_type": "EVIDENCE_INSPECTED",
-        "actor": "ARGUS_PLANNER_BRAIN",
+        "actor": "FORENSIQ_PLANNER_BRAIN",
         "details": {"total_evidence": len(state.evidence_items), "types": file_types}
     })
     return state
@@ -33,7 +33,7 @@ async def plan_tasks_node(state: CaseState) -> CaseState:
     """Step 3 & 4: Decomposes goal into initial tasks and matches capabilities from registry."""
     logger.info(f"[Planner Node: Plan Tasks] Decomposing tasks for Case ID: {state.case_id}")
     
-    existing_keys = set((t.tool_name, t.evidence_id) for t in state.tasks)
+    existing_keys = set((t.tool_name, t.evidence_id, getattr(t, "task_type", "GENERAL")) for t in state.tasks)
     tasks: List[TaskStep] = list(state.tasks)
     task_counter = len(tasks) + 1
 
@@ -43,13 +43,14 @@ async def plan_tasks_node(state: CaseState) -> CaseState:
         evidence_id = item.get("id")
 
         # Helper to append unique task step
-        def add_task_if_unique(tool_obj, obj_desc):
+        def add_task_if_unique(tool_obj, obj_desc, task_type="GENERAL"):
             nonlocal task_counter
-            key = (tool_obj.name, evidence_id)
+            key = (tool_obj.name, evidence_id, task_type)
             if key not in existing_keys:
                 existing_keys.add(key)
                 tasks.append(TaskStep(
                     task_id=f"TASK-{task_counter:03d}",
+                    task_type=task_type,
                     tool_name=tool_obj.name,
                     objective=obj_desc,
                     evidence_id=evidence_id,
@@ -59,29 +60,37 @@ async def plan_tasks_node(state: CaseState) -> CaseState:
 
         # 1. Metadata Extraction Capability
         for tool in tool_registry.find_by_capability("metadata_extraction"):
-            add_task_if_unique(tool, f"Extract metadata and GPS coordinates from '{file_name}' using {tool.name}")
+            add_task_if_unique(tool, f"Extract metadata and GPS coordinates from '{file_name}' using {tool.name}", task_type="METADATA_EXTRACTION")
 
         # 2. OCR Capability
         if file_type in ["IMAGE", "DOCUMENT", "FILE"]:
             ocr_tools = tool_registry.find_by_capability("ocr", input_type=file_type) or tool_registry.find_by_capability("ocr")
             for tool in ocr_tools:
-                add_task_if_unique(tool, f"Perform OCR text extraction on '{file_name}' using {tool.name}")
+                add_task_if_unique(tool, f"Perform OCR text extraction on '{file_name}' using {tool.name}", task_type="OCR")
 
         # 3. Entity Extraction Capability
         for tool in tool_registry.find_by_capability("entity_extraction"):
-            add_task_if_unique(tool, f"Extract handles, contact details, and entities from '{file_name}' using {tool.name}")
+            add_task_if_unique(tool, f"Extract handles, contact details, and entities from '{file_name}' using {tool.name}", task_type="ENTITY_EXTRACTION")
 
         # 4. Vector/Evidence Search Capability
         search_tools = tool_registry.find_by_capability("evidence_search") or tool_registry.find_by_capability("vector_embedding")
         for tool in search_tools:
-            add_task_if_unique(tool, f"Perform evidence search indexing on '{file_name}' using {tool.name}")
+            add_task_if_unique(tool, f"Perform evidence search indexing on '{file_name}' using {tool.name}", task_type="EVIDENCE_SEARCH")
+
+        # 5. Timeline Reconstruction Capability
+        fname_l = file_name.lower()
+        if file_type in ("LOG", "EVENT_LOG", "TIMELINE", "CHAT_LOG", "CALL_LOG", "GPS_LOG") or any(
+            k in fname_l for k in ("log", "history", "timeline", "syslog", "auth", "kern", "secure", "mactime")
+        ):
+            for tool in tool_registry.find_by_capability("timeline_extraction"):
+                add_task_if_unique(tool, f"Reconstruct chronological event stream from '{file_name}' using {tool.name}", task_type="TIMELINE_RECONSTRUCTION")
 
     newly_planned = len(tasks) - len(state.tasks)
     state.tasks = tasks
     state.execution_logs.append(f"Brain Step 3: Planned {newly_planned} new tasks (Total: {len(tasks)} tasks).")
     state.audit_events.append({
         "event_type": "TASKS_PLANNED",
-        "actor": "ARGUS_PLANNER_BRAIN",
+        "actor": "FORENSIQ_PLANNER_BRAIN",
         "details": {"planned_tasks": [t.task_id for t in tasks]}
     })
     return state
@@ -116,7 +125,7 @@ async def evaluate_findings_node(state: CaseState) -> CaseState:
 
     state.audit_events.append({
         "event_type": "FINDINGS_EVALUATED",
-        "actor": "ARGUS_PLANNER_BRAIN",
+        "actor": "FORENSIQ_PLANNER_BRAIN",
         "details": {
             "iteration": state.iteration_count,
             "needs_more": state.needs_additional_investigation,
@@ -141,6 +150,7 @@ async def plan_additional_tasks_node(state: CaseState) -> CaseState:
                 existing_keys.add(key)
                 additional_tasks.append(TaskStep(
                     task_id=f"TASK-{task_counter:03d}",
+                    task_type="TIMELINE_RECONSTRUCTION",
                     tool_name=tool.name,
                     objective=f"Extract chronological timeline events from '{item.get('file_name', 'evidence')}' using {tool.name}",
                     evidence_id=item.get("id"),
@@ -152,7 +162,7 @@ async def plan_additional_tasks_node(state: CaseState) -> CaseState:
     state.execution_logs.append(f"Brain Step 9: Planned {len(additional_tasks)} additional follow-up tasks.")
     state.audit_events.append({
         "event_type": "ADDITIONAL_TASKS_PLANNED",
-        "actor": "ARGUS_PLANNER_BRAIN",
+        "actor": "FORENSIQ_PLANNER_BRAIN",
         "details": {"additional_tasks": [t.task_id for t in additional_tasks]}
     })
     return state

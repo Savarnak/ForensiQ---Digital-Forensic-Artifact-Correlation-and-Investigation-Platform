@@ -39,7 +39,7 @@ class InvestigationService:
             db=db,
             case_id=case_id,
             event_type="INVESTIGATION_INITIALIZED",
-            actor="ARGUS_SYSTEM",
+            actor="FORENSIQ_SYSTEM",
             details={"run_id": run_id, "goal_id": goal_id}
         )
 

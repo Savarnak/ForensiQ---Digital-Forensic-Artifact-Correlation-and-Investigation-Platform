@@ -4,6 +4,7 @@ import hashlib
 from typing import Dict, Any
 from app.orchestrator.state import CaseState
 from app.tools.registry import tool_registry, ToolInputSchema, StandardizedFinding
+from app.services.evidence_service import EvidenceService
 from app.core.logging import logger
 
 def compute_finding_dedup_key(case_id: str, evidence_id: str, tool_name: str, finding_type: str, content: Any) -> str:
@@ -36,7 +37,7 @@ async def executor_node(state: CaseState) -> CaseState:
             task.status = "FAILED"
             state.audit_events.append({
                 "event_type": "TOOL_EXECUTION_FAILED",
-                "actor": "ARGUS_EXECUTOR",
+                "actor": "FORENSIQ_EXECUTOR",
                 "details": {"task_id": task.task_id, "tool_name": task.tool_name, "error": "Tool not registered"}
             })
             continue
@@ -59,23 +60,23 @@ async def executor_node(state: CaseState) -> CaseState:
 
         for target_evidence in target_evidences:
             file_path = target_evidence.get("file_path")
-            text_content = target_evidence.get("text_content")
-
-            # Safely validate file path before reading to prevent path traversal
-            if (not text_content or text_content == target_evidence.get("file_name")) and file_path and os.path.exists(file_path):
-                try:
-                    norm_path = os.path.abspath(file_path)
-                    # Verify file is within acceptable bounds
-                    if os.path.isfile(norm_path):
-                        with open(norm_path, "r", encoding="utf-8", errors="ignore") as f:
-                            text_content = f.read()
-                except Exception as err:
-                    logger.warning(f"Failed to read evidence file '{file_path}': {err}")
+            text_content, read_meta = EvidenceService.read_text_artifact(
+                target_evidence, allow_placeholder_name_fallback=True
+            )
+            resolved_path = read_meta.get("resolved_path") or (
+                EvidenceService.resolve_accessible_path(
+                    file_path,
+                    expected_filename=target_evidence.get("file_name"),
+                    evidence_id=target_evidence.get("id"),
+                )
+                if file_path
+                else None
+            )
 
             input_data = ToolInputSchema(
                 case_id=state.case_id,
                 evidence_id=target_evidence.get("id"),
-                file_path=file_path,
+                file_path=resolved_path or file_path,
                 text_content=text_content or target_evidence.get("file_name", ""),
                 query=state.investigation_goal,
                 parameters=target_evidence.get("extracted_metadata") or {}

@@ -35,13 +35,18 @@ async def get_current_user(
     """
     if not token:
         # Check if running in automated test suite with mock header (strictly prohibited in production)
-        if settings.ENV.lower() != "production":
+        if not settings.is_production():
             test_user_id = request.headers.get("X-Test-User-Id")
             if test_user_id:
                 stmt = select(User).filter(User.id == test_user_id)
                 result = await db.execute(stmt)
                 t_user = result.scalars().first()
                 if t_user:
+                    if not t_user.is_active:
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Inactive investigator account. Please contact an administrator."
+                        )
                     return t_user
 
         raise HTTPException(
@@ -68,6 +73,12 @@ async def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User account associated with this token no longer exists.",
             headers={"WWW-Authenticate": "Bearer"}
+        )
+
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Inactive investigator account. Please contact an administrator."
         )
 
     return user

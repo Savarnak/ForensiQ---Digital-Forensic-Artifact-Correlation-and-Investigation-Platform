@@ -661,9 +661,27 @@ export default function CaseDashboard({ cases, activeCase, onSelectCase, onCaseC
             </div>
 
             {/* Audit Verification Block */}
-            <div className={`p-3 rounded-lg border ${reportData.audit_verification?.verified ? 'bg-emerald-950/40 border-emerald-800 text-emerald-300' : 'bg-rose-950/40 border-rose-800 text-rose-300'}`}>
+            <div
+              className={`p-3 rounded-lg border ${
+                reportData.audit_verification?.chain_status === 'PARTIALLY_VERIFIED_LEGACY' ||
+                reportData.audit_verification?.chain_status === 'LEGACY_UNCHAINED'
+                  ? 'bg-amber-950/35 border-amber-700 text-amber-200'
+                  : reportData.audit_verification?.verified
+                  ? 'bg-emerald-950/40 border-emerald-800 text-emerald-300'
+                  : 'bg-rose-950/40 border-rose-800 text-rose-300'
+              }`}
+            >
               <div className="font-bold flex items-center justify-between">
-                <span>AUDIT CHAIN INTEGRITY: {reportData.audit_verification?.verified ? 'VERIFIED (IMMUTABLE)' : 'INTEGRITY MISMATCH'}</span>
+                <span>
+                  AUDIT CHAIN INTEGRITY:{' '}
+                  {reportData.audit_verification?.chain_status === 'PARTIALLY_VERIFIED_LEGACY'
+                    ? 'CHAIN VERIFIED (LEGACY UNCHAINED PRESENT)'
+                    : reportData.audit_verification?.chain_status === 'LEGACY_UNCHAINED'
+                    ? 'LEGACY UNCHAINED (PRE-HASH)'
+                    : reportData.audit_verification?.verified
+                    ? 'VERIFIED (IMMUTABLE)'
+                    : 'INTEGRITY MISMATCH'}
+                </span>
                 <span>Records Verified: {reportData.audit_verification?.verified_count ?? 0}</span>
               </div>
               <p className="text-[11px] font-sans opacity-90 mt-1">{reportData.audit_verification?.message}</p>
