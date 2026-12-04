@@ -116,12 +116,23 @@ class EvidenceService:
     @staticmethod
     def _get_s3_client():
         import boto3
+        from botocore.config import Config
+
+        endpoint_url = (settings.S3_ENDPOINT_URL or "").strip().rstrip("/") or None
+        region_name = (settings.S3_REGION or "").strip() or "us-east-1"
+        access_key = (settings.S3_ACCESS_KEY_ID or "").strip() or None
+        secret_key = (settings.S3_SECRET_ACCESS_KEY or "").strip() or None
+
         return boto3.client(
             "s3",
-            endpoint_url=settings.S3_ENDPOINT_URL,
-            region_name=settings.S3_REGION,
-            aws_access_key_id=settings.S3_ACCESS_KEY_ID,
-            aws_secret_access_key=settings.S3_SECRET_ACCESS_KEY,
+            endpoint_url=endpoint_url,
+            region_name=region_name,
+            aws_access_key_id=access_key,
+            aws_secret_access_key=secret_key,
+            config=Config(
+                signature_version="s3v4",
+                s3={"addressing_style": "path"},
+            ),
         )
 
     @staticmethod

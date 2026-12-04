@@ -124,3 +124,47 @@ async def test_timeline_s3_retrieval_and_error_handling(db_session, tmp_path, mo
             assert hash_resp.status_code == 503
     finally:
         app.dependency_overrides.clear()
+
+
+def test_s3_client_uses_s3v4_path_style_and_normalizes_config(monkeypatch):
+    import sys
+    import types
+    from app.core.config import settings
+
+    captured = {}
+
+    class FakeConfig:
+        def __init__(self, **kwargs):
+            self.signature_version = kwargs.get("signature_version")
+            self.s3 = kwargs.get("s3")
+
+    fake_boto3 = types.ModuleType("boto3")
+
+    def fake_boto3_client(service_name, **kwargs):
+        captured["service_name"] = service_name
+        captured["kwargs"] = kwargs
+        return object()
+
+    fake_boto3.client = fake_boto3_client
+    fake_botocore = types.ModuleType("botocore")
+    fake_botocore_config = types.ModuleType("botocore.config")
+    fake_botocore_config.Config = FakeConfig
+
+    monkeypatch.setitem(sys.modules, "boto3", fake_boto3)
+    monkeypatch.setitem(sys.modules, "botocore", fake_botocore)
+    monkeypatch.setitem(sys.modules, "botocore.config", fake_botocore_config)
+    monkeypatch.setattr(settings, "S3_ENDPOINT_URL", "  https://s3.us-east-1.amazonaws.com///  ")
+    monkeypatch.setattr(settings, "S3_REGION", "  us-east-1 \n")
+    monkeypatch.setattr(settings, "S3_ACCESS_KEY_ID", "  test-access-key  ")
+    monkeypatch.setattr(settings, "S3_SECRET_ACCESS_KEY", "  test-secret-key\n")
+
+    EvidenceService._get_s3_client()
+
+    assert captured["service_name"] == "s3"
+    kw = captured["kwargs"]
+    assert kw["endpoint_url"] == "https://s3.us-east-1.amazonaws.com"
+    assert kw["region_name"] == "us-east-1"
+    assert kw["aws_access_key_id"] == "test-access-key"
+    assert kw["aws_secret_access_key"] == "test-secret-key"
+    assert kw["config"].signature_version == "s3v4"
+    assert kw["config"].s3 == {"addressing_style": "path"}
