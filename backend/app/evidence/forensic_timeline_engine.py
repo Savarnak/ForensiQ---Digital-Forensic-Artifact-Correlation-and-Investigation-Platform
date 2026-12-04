@@ -61,6 +61,7 @@ class ForensicTimelineEngine:
         """
         dated_events: List[NormalizedForensicEvent] = []
         undated_events: List[NormalizedForensicEvent] = []
+        retrieval_errors: List[Dict[str, Any]] = []
 
         for ev in evidence_items:
             ev_id = ev.get("id") or ev.get("evidence_id")
@@ -73,9 +74,16 @@ class ForensicTimelineEngine:
             if fname_lower.endswith(BINARY_EXTENSIONS):
                 continue
 
-            content, _ = EvidenceService.read_text_artifact(ev)
+            content, read_meta = EvidenceService.read_text_artifact(ev)
 
             if not content:
+                status_code = (read_meta or {}).get("status", "UNKNOWN")
+                if status_code not in ("CACHED", "OK"):
+                    retrieval_errors.append({
+                        "evidence_id": ev_id,
+                        "file_name": fname,
+                        "status": status_code,
+                    })
                 continue
 
             # 1. Auth Log (/var/log/auth.log)
@@ -344,5 +352,6 @@ class ForensicTimelineEngine:
             "undated_events": undated_events,
             "total_dated": len(dated_events),
             "total_undated": len(undated_events),
-            "total_events": len(dated_events) + len(undated_events)
+            "total_events": len(dated_events) + len(undated_events),
+            "retrieval_errors": retrieval_errors,
         }

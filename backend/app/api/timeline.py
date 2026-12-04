@@ -64,6 +64,12 @@ async def get_case_timeline(
         )
         dated = [e.model_dump() for e in recon.get("dated_events", [])]
         undated = [e.model_dump() for e in recon.get("undated_events", [])]
+        retrieval_errors = recon.get("retrieval_errors", [])
+        if not dated and not undated and retrieval_errors:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Timeline reconstruction failed: unable to retrieve {len(retrieval_errors)} evidence artifact(s) from storage.",
+            )
         overlaps, gaps, conflicts = [], [], []
         summary_msg = (
             f"Reconstructed {len(dated)} dated events (sorted UTC) and "

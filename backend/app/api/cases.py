@@ -155,54 +155,59 @@ async def get_case_entities(
         if not case_obj:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Case not found.")
 
-    from app.services.lead_service import LeadService
-    ev_res = await db.execute(select(Evidence).filter(Evidence.case_id == case_id))
-    ev_items = [{"id": e.id, "file_name": e.file_name, "file_path": e.file_path, "file_type": e.file_type, "hash_sha256": e.hash_sha256} for e in ev_res.scalars().all()]
+    # Check persisted Entity records in PostgreSQL first
+    persisted_count_res = await db.execute(select(func.count(Entity.id)).filter(Entity.case_id == case_id))
+    persisted_count = persisted_count_res.scalar() or 0
 
-    if LeadService.is_linux_forensic_case(case_obj, ev_items):
-        from app.correlation.forensic_relationship_engine import ForensicRelationshipCorrelationEngine
-        entities_list = ForensicRelationshipCorrelationEngine.extract_entities(ev_items)
+    if persisted_count == 0:
+        from app.services.lead_service import LeadService
+        ev_res = await db.execute(select(Evidence).filter(Evidence.case_id == case_id))
+        ev_items = [{"id": e.id, "file_name": e.file_name, "file_path": e.file_path, "file_type": e.file_type, "hash_sha256": e.hash_sha256} for e in ev_res.scalars().all()]
 
-        if category and category.strip():
-            cat_clean = category.strip().upper()
-            entities_list = [e for e in entities_list if str(e.get("entity_type", "")).upper() == cat_clean]
+        if LeadService.is_linux_forensic_case(case_obj, ev_items):
+            from app.correlation.forensic_relationship_engine import ForensicRelationshipCorrelationEngine
+            entities_list = ForensicRelationshipCorrelationEngine.extract_entities(ev_items)
 
-        if search and search.strip():
-            s = search.strip().lower()
-            entities_list = [
-                e for e in entities_list
-                if s in str(e.get("name", "")).lower()
-                or s in str(e.get("id", "")).lower()
-                or s in str(e.get("source_artifact", "")).lower()
+            if category and category.strip():
+                cat_clean = category.strip().upper()
+                entities_list = [e for e in entities_list if str(e.get("entity_type", "")).upper() == cat_clean]
+
+            if search and search.strip():
+                s = search.strip().lower()
+                entities_list = [
+                    e for e in entities_list
+                    if s in str(e.get("name", "")).lower()
+                    or s in str(e.get("id", "")).lower()
+                    or s in str(e.get("source_artifact", "")).lower()
+                ]
+
+            total = len(entities_list)
+            total_pages = math.ceil(total / limit) if total > 0 else 1
+            offset = (page - 1) * limit
+            paged = entities_list[offset:offset + limit]
+            items = [
+                {
+                    "id": e["id"],
+                    "case_id": case_id,
+                    "entity_type": e.get("entity_type", "ENTITY"),
+                    "category": e.get("entity_type", "ENTITY"),
+                    "name": e.get("name", e["id"]),
+                    "identifier": e["id"],
+                    "source_artifact": e.get("source_artifact"),
+                    "line_reference": e.get("line_reference"),
+                    "normalized_value": e.get("normalized_value"),
+                    "properties": e.get("properties") or {}
+                }
+                for e in paged
             ]
-
-        total = len(entities_list)
-        total_pages = math.ceil(total / limit) if total > 0 else 1
-        offset = (page - 1) * limit
-        paged = entities_list[offset:offset + limit]
-        items = [
-            {
-                "id": e["id"],
-                "case_id": case_id,
-                "entity_type": e.get("entity_type", "ENTITY"),
-                "category": e.get("entity_type", "ENTITY"),
-                "name": e.get("name", e["id"]),
-                "identifier": e["id"],
-                "source_artifact": e.get("source_artifact"),
-                "line_reference": e.get("line_reference"),
-                "normalized_value": e.get("normalized_value"),
-                "properties": e.get("properties") or {}
+            return {
+                "items": items,
+                "total": total,
+                "page": page,
+                "limit": limit,
+                "total_pages": total_pages,
+                "is_evidence_verified": True
             }
-            for e in paged
-        ]
-        return {
-            "items": items,
-            "total": total,
-            "page": page,
-            "limit": limit,
-            "total_pages": total_pages,
-            "is_evidence_verified": True
-        }
 
     # Base query
     base_query = select(Entity).filter(Entity.case_id == case_id)
@@ -305,7 +310,8 @@ async def get_case_relationships(
     total_res = await db.execute(count_query)
     total_count = total_res.scalar() or 0
 
-    if is_linux_case or total_count == 0 or relationship_type == "VERIFIED":
+    # Use reconstruction only as a fallback when no persisted Relationship records exist
+    if total_count == 0:
         from app.correlation.forensic_relationship_engine import ForensicRelationshipCorrelationEngine
         entities_by_id = {
             e["id"]: e for e in ForensicRelationshipCorrelationEngine.extract_entities(ev_items)
