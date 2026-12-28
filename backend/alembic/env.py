@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 from alembic import context
+from dotenv import load_dotenv
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
@@ -13,6 +14,11 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
+
+# Load backend/.env without overriding existing environment variables
+_env_path = BACKEND_DIR / ".env"
+if _env_path.is_file():
+    load_dotenv(dotenv_path=_env_path, override=False)
 
 import app.models  # noqa: E402,F401 - register all SQLAlchemy models on Base.metadata
 from app.core.config import Settings, settings  # noqa: E402

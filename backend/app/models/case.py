@@ -18,6 +18,7 @@ class Case(Base):
     title = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
     status = Column(Enum(CaseStatus), default=CaseStatus.ACTIVE, nullable=False)
+    case_profile = Column(String(50), nullable=True, index=True)  # e.g. LINUX_BENCHMARK_003, WINDOWS_SCHARDT_004
 
     # Ownership and Assignment fields
     created_by_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)

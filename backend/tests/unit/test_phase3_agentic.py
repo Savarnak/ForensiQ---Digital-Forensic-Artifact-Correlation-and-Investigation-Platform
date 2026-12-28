@@ -116,25 +116,26 @@ async def test_entity_extraction_agent_normalization():
     assert "Account" in labels or "Person" in labels
 
 @pytest.mark.asyncio
-async def test_timeline_reconstruction_agent_chronology():
-    """Verifies Timeline Reconstruction Agent parses dates and sorts events chronologically."""
+async def test_timeline_reconstruction_agent_chronology(tmp_path):
+    """Verifies Timeline Reconstruction Agent parses real dated log entries and sorts events chronologically."""
+    auth_log = tmp_path / "auth.log"
+    auth_log.write_text(
+        "Sep 11 15:00:00 ubuntu sshd[1202]: Accepted password for student from 192.168.1.50 port 51002 ssh2\n"
+        "Sep 11 12:00:00 ubuntu sshd[1201]: Accepted password for student from 192.168.1.50 port 51001 ssh2\n",
+        encoding="utf-8",
+    )
     state = CaseState(
         case_id=str(uuid.uuid4()),
         case_number="CASE-TL-001",
         investigation_goal="Build timeline",
-        raw_findings=[
+        evidence_items=[
             {
-                "tool_name": "TimelineExtractor",
-                "evidence_id": "EV-01",
-                "content": {
-                    "timeline_events": [
-                        {"timestamp": "2026-08-10 15:00:00", "context": "Second transaction"},
-                        {"timestamp": "2026-08-10 12:00:00", "context": "First contact"}
-                    ]
-                },
-                "provenance": {"source_evidence": "ledger.txt"}
+                "id": "EV-01",
+                "file_name": "auth.log",
+                "file_path": str(auth_log),
+                "file_type": "LOG",
             }
-        ]
+        ],
     )
     state = await TimelineReconstructionAgent.reconstruct_timeline(state)
     assert len(state.timeline_events) == 2
@@ -143,7 +144,7 @@ async def test_timeline_reconstruction_agent_chronology():
 
 @pytest.mark.asyncio
 async def test_anomaly_detection_agent_gaps_and_contradictions():
-    """Verifies Anomaly Detection Agent flags missing referenced devices and conflicting timestamps."""
+    """Verifies Anomaly Detection Agent flags missing referenced devices and records audit/log events."""
     state = CaseState(
         case_id=str(uuid.uuid4()),
         case_number="CASE-ANOM-001",
@@ -160,8 +161,9 @@ async def test_anomaly_detection_agent_gaps_and_contradictions():
     )
     state = await AnomalyDetectionAgent.detect_anomalies(state)
     assert len(state.execution_logs) >= 1
-    # Check that iteration count is updated
-    assert state.iteration_count == 1
+    assert any(e.get("event_type") == "ANOMALIES_DETECTED" for e in state.audit_events)
+    assert isinstance(state.evidence_gaps, list)
+    assert isinstance(state.detected_anomalies, list)
 
 # =========================================================================
 # 3. DYNAMIC INVESTIGATION LOOP & CONDITIONAL ROUTING TESTS

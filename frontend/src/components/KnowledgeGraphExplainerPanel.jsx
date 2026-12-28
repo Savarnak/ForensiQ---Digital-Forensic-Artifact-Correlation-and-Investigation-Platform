@@ -17,16 +17,18 @@ export default function KnowledgeGraphExplainerPanel({
   selectedElement,
   elementType,
   allEdges = [],
+  nodesById = {},
   onSelectElement,
   onClearSelection,
   onExpandNode,
   isExpanding = false,
   expandedNodesCount = 0,
   activeMode,
-  onOpenInExplore
+  onOpenInExplore,
+  onOpenEvidence
 }) {
   const explanation = selectedElement
-    ? buildElementExplanation(selectedElement, elementType, allEdges)
+    ? buildElementExplanation(selectedElement, elementType, allEdges, nodesById)
     : null;
 
   if (!explanation) {
@@ -214,8 +216,22 @@ export default function KnowledgeGraphExplainerPanel({
             <div className="flex items-start gap-2 text-slate-300">
               <FileText className="w-3.5 h-3.5 text-purple-400 shrink-0 mt-0.5" />
               <div className="min-w-0">
-                <span className="text-slate-500 block text-[9px] uppercase">Source Artifact &amp; Line</span>
+                <span className="text-slate-500 block text-[9px] uppercase">Source Artifact &amp; Location</span>
                 <span className="text-slate-200 break-all">{explanation.evidenceSource}</span>
+                {onOpenEvidence && explanation.sourceArtifact && explanation.sourceArtifact !== 'Not specified' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const raw = String(explanation.sourceArtifact);
+                      const clean = raw.includes(':') ? raw.split(':').pop() : raw;
+                      const file = clean.split(/[/\\]/).pop();
+                      onOpenEvidence(file || raw);
+                    }}
+                    className="mt-1 block text-[10px] font-mono text-cyan-400 hover:text-cyan-300 underline"
+                  >
+                    Open source artifact in Evidence Vault →
+                  </button>
+                )}
               </div>
             </div>
             <div className="flex items-start gap-2 text-slate-300">

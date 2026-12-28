@@ -8,12 +8,27 @@ from app.models.case import Case, CaseStatus
 from app.models.audit import AuditEvent
 from app.schemas.case import CaseCreate
 
+CASE_003_NUMBER = "CASE-2026-UBUNTU-BENCHMARK-003"
+CASE_004_NUMBER = "CASE-2004-NIST-SCHARDT-004"
+BENCHMARK_CASE_NUMBERS = (CASE_003_NUMBER, CASE_004_NUMBER)
+
 class CaseService:
     @staticmethod
     async def create_case(db: AsyncSession, payload: CaseCreate, creator_user: Optional[Any] = None) -> Case:
         existing = await db.execute(select(Case).filter(Case.case_number == payload.case_number))
         if existing.scalars().first():
             raise HTTPException(status_code=400, detail="Case number already exists.")
+
+        validated_profile: Optional[str] = None
+        if payload.case_profile is not None and str(payload.case_profile).strip():
+            from app.parsers.dispatcher import UnsupportedCaseProfileError, resolve_case_profile
+            try:
+                validated_profile = resolve_case_profile(
+                    case_number=payload.case_number,
+                    explicit_profile=payload.case_profile,
+                )
+            except UnsupportedCaseProfileError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
 
         case_id = str(uuid.uuid4())
         creator_id = creator_user.id if creator_user else None
@@ -23,6 +38,7 @@ class CaseService:
         new_case = Case(
             id=case_id,
             case_number=payload.case_number,
+            case_profile=validated_profile,
             title=payload.title,
             description=payload.description,
             status=CaseStatus.ACTIVE,
@@ -63,7 +79,7 @@ class CaseService:
                     (Case.assigned_investigator_id == user.id) |
                     (Case.created_by_id == user.id) |
                     ((Case.assigned_investigator_id == None) & (Case.created_by_id == None)) |
-                    (Case.case_number == "CASE-2026-UBUNTU-BENCHMARK-003")
+                    (Case.case_number.in_(BENCHMARK_CASE_NUMBERS))
                 ).order_by(Case.created_at.desc())
 
         result = await db.execute(stmt)

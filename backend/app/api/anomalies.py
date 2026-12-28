@@ -45,29 +45,72 @@ async def get_case_anomalies(
     Returns explainable evidence anomalies for an authorized case.
     """
     if current_user:
-        await AuthorizationService.get_authorized_case(db=db, case_id=case_id, user=current_user)
+        case_obj = await AuthorizationService.get_authorized_case(db=db, case_id=case_id, user=current_user)
     else:
         case_res = await db.execute(select(Case).filter(Case.id == case_id))
-        if not case_res.scalars().first():
+        case_obj = case_res.scalars().first()
+        if not case_obj:
             raise HTTPException(status_code=404, detail="Case not found.")
 
     ev_res = await db.execute(select(Evidence).filter(Evidence.case_id == case_id))
     evidence_items = [
-        {"id": e.id, "file_name": e.file_name, "file_path": e.file_path, "hash_sha256": e.hash_sha256}
+        {
+            "id": e.id,
+            "file_name": e.file_name,
+            "file_path": e.file_path,
+            "file_type": e.file_type,
+            "hash_sha256": e.hash_sha256,
+            "extracted_metadata": e.extracted_metadata,
+        }
         for e in ev_res.scalars().all()
     ]
 
-    result = ForensicAnomalyDetectionEngine.detect_anomalies(evidence_items=evidence_items, case_id=case_id)
-    anomalies = result.get("anomalies", [])
+    from app.parsers.dispatcher import CASE_PROFILE_WINDOWS_004
+    from app.services.lead_service import LeadService
+    from app.models.finding import Finding
 
-    # Apply overlay reviews if any
-    items = []
-    for a in anomalies:
-        d = a.model_dump()
-        overlay = _ANOMALY_REVIEW_OVERLAYS.get(a.anomaly_id)
-        if overlay:
-            d.update(overlay)
-        items.append(d)
+    case_profile = LeadService.get_case_profile(case_obj, evidence_items)
+    if case_profile == CASE_PROFILE_WINDOWS_004:
+        # Never run Linux ForensicAnomalyDetectionEngine on Windows Case 004
+        find_res = await db.execute(
+            select(Finding).filter(Finding.case_id == case_id, Finding.finding_type == "WINDOWS_ANOMALY")
+        )
+        items = []
+        for f in find_res.scalars().all():
+            content = dict(f.content) if isinstance(f.content, dict) else {}
+            aid = str(content.get("anomaly_id") or f.id)
+            d = {
+                "anomaly_id": aid,
+                "case_id": case_id,
+                "anomaly_category": content.get("category") or content.get("anomaly_category") or "WINDOWS_ANOMALY",
+                "severity": content.get("severity") or "LOW",
+                "title": content.get("title") or "Windows anomaly observation",
+                "explanation": content.get("explanation") or "",
+                "alternative_explanation": content.get("alternative_explanation") or "",
+                "evidence_ids": content.get("evidence_ids") or [],
+                "verification_status": content.get("verification_status") or "PENDING_REVIEW",
+                "record_kind": (
+                    "PARSER_LIMITATION"
+                    if str(content.get("category") or content.get("anomaly_category") or "").upper() == "PARTIAL_PARSER_COVERAGE"
+                    else "UNUSUAL_OBSERVATION"
+                ),
+            }
+            overlay = _ANOMALY_REVIEW_OVERLAYS.get(aid)
+            if overlay:
+                d.update(overlay)
+            items.append(d)
+    else:
+        result = ForensicAnomalyDetectionEngine.detect_anomalies(evidence_items=evidence_items, case_id=case_id)
+        anomalies = result.get("anomalies", [])
+
+        # Apply overlay reviews if any
+        items = []
+        for a in anomalies:
+            d = a.model_dump()
+            overlay = _ANOMALY_REVIEW_OVERLAYS.get(a.anomaly_id)
+            if overlay:
+                d.update(overlay)
+            items.append(d)
 
     # Server-side filters
     if category and category.upper() != "ALL":
@@ -128,10 +171,10 @@ async def review_case_anomaly(
     }
 
     # Record tamper-evident audit event
-    await AuditService.log_event(
+    await AuditService.record_event(
         db=db,
         case_id=case_id,
-        action="ANOMALY_HUMAN_REVIEW",
+        event_type="ANOMALY_HUMAN_REVIEW",
         actor=user_name,
         details={
             "anomaly_id": anomaly_id,
@@ -140,6 +183,7 @@ async def review_case_anomaly(
             "notes": review_req.notes
         }
     )
+    await db.commit()
 
     return {
         "status": "success",

@@ -50,13 +50,22 @@ class Settings(BaseSettings):
                 origins.append(cleaned)
         return origins
     
-    # LLM Settings
-    LLM_PROVIDER: str = Field(default="openai", description="LLM provider: openai, anthropic, ollama, google")
+    # LLM Settings (disabled by default — Milestone 4A/4B)
+    LLM_ENABLED: bool = False
+    EXTERNAL_EVIDENCE_PROCESSING_APPROVED: bool = False
+    LLM_PROVIDER: str = Field(default="", description="LLM provider: openai, gemini, google, ollama, anthropic")
+    LLM_MODEL: str = ""
+    LLM_API_KEY: Optional[str] = None
+    GEMINI_API_KEY: Optional[str] = None
+    LLM_TIMEOUT_SECONDS: int = 30
+    LLM_MAX_INPUT_TOKENS: int = 12000
+    LLM_MAX_OUTPUT_TOKENS: int = 2000
+    LLM_MAX_REASONING_ITERATIONS: int = 2
     OPENAI_API_KEY: Optional[str] = None
     ANTHROPIC_API_KEY: Optional[str] = None
     GOOGLE_API_KEY: Optional[str] = None
     OLLAMA_BASE_URL: str = "http://localhost:11434"
-    DEFAULT_MODEL: str = "gpt-4o"
+    DEFAULT_MODEL: str = ""
     
     # PostgreSQL Settings
     POSTGRES_USER: str = "argus_user"

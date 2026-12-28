@@ -187,6 +187,116 @@ export const ENTITY_TYPE_META = {
     badgeClass: 'bg-indigo-950/90 text-indigo-300 border-indigo-800',
     whatIsDefault: 'An organizational entity referenced across case records.',
   },
+  FILE: {
+    friendlyLabel: 'File / Shortcut',
+    iconKey: 'file',
+    domain: 'FILESYSTEM',
+    nodeBg: '#3b0764',
+    nodeBorder: '#a855f7',
+    nodeText: '#d8b4fe',
+    badgeClass: 'bg-purple-950/90 text-purple-300 border-purple-800',
+    whatIsDefault: 'A file or Windows shortcut (.lnk) path referenced in case artifacts (reference != execution proof).',
+  },
+  STORAGE_VOLUME: {
+    friendlyLabel: 'Storage Volume',
+    iconKey: 'package',
+    domain: 'FILESYSTEM',
+    nodeBg: '#2e1065',
+    nodeBorder: '#8b5cf6',
+    nodeText: '#ddd6fe',
+    badgeClass: 'bg-violet-950/90 text-violet-300 border-violet-800',
+    whatIsDefault: 'A storage volume serial referenced by Windows shortcuts.',
+  },
+  APPLICATION: {
+    friendlyLabel: 'Application',
+    iconKey: 'cpu',
+    domain: 'SYSTEM',
+    nodeBg: '#172554',
+    nodeBorder: '#60a5fa',
+    nodeText: '#bfdbfe',
+    badgeClass: 'bg-blue-950/90 text-blue-300 border-blue-800',
+    whatIsDefault: 'An application or message store observed in user profile artifacts.',
+  },
+  REGISTRY_KEY: {
+    friendlyLabel: 'Registry Key',
+    iconKey: 'terminal',
+    domain: 'SYSTEM',
+    nodeBg: '#1e1b4b',
+    nodeBorder: '#818cf8',
+    nodeText: '#c7d2fe',
+    badgeClass: 'bg-indigo-950/90 text-indigo-300 border-indigo-800',
+    whatIsDefault: 'A Windows Registry key (key last-write time does not equal value modification time).',
+  },
+  DOMAIN: {
+    friendlyLabel: 'Web Domain',
+    iconKey: 'globe',
+    domain: 'NETWORK',
+    nodeBg: '#083344',
+    nodeBorder: '#06b6d4',
+    nodeText: '#67e8f9',
+    badgeClass: 'bg-cyan-950/90 text-cyan-300 border-cyan-800',
+    whatIsDefault: 'A domain referenced in browser history, cookies, or TypedURLs (not mapped to IP without DNS evidence).',
+  },
+  URL: {
+    friendlyLabel: 'URL Reference',
+    iconKey: 'globe',
+    domain: 'NETWORK',
+    nodeBg: '#0c4a6e',
+    nodeBorder: '#38bdf8',
+    nodeText: '#bae6fd',
+    badgeClass: 'bg-sky-950/90 text-sky-300 border-sky-800',
+    whatIsDefault: 'A URL recorded in browser history or registry TypedURLs.',
+  },
+  NETWORK_ENDPOINT: {
+    friendlyLabel: 'Network Endpoint',
+    iconKey: 'server',
+    domain: 'NETWORK',
+    nodeBg: '#164e63',
+    nodeBorder: '#2dd4bf',
+    nodeText: '#99f6e4',
+    badgeClass: 'bg-teal-950/90 text-teal-300 border-teal-800',
+    whatIsDefault: 'An IP:port endpoint observed in PCAP packet capture records.',
+  },
+  NETWORK_CONVERSATION: {
+    friendlyLabel: 'PCAP Conversation',
+    iconKey: 'server',
+    domain: 'NETWORK',
+    nodeBg: '#134e4a',
+    nodeBorder: '#14b8a6',
+    nodeText: '#5eead4',
+    badgeClass: 'bg-teal-950/90 text-teal-300 border-teal-800',
+    whatIsDefault: 'An aggregated network flow summary observed in classic PCAP capture.',
+  },
+  IRC_CHANNEL: {
+    friendlyLabel: 'IRC Channel',
+    iconKey: 'users',
+    domain: 'USER',
+    nodeBg: '#064e3b',
+    nodeBorder: '#34d399',
+    nodeText: '#a7f3d0',
+    badgeClass: 'bg-emerald-950/90 text-emerald-300 border-emerald-800',
+    whatIsDefault: 'An IRC chat channel documented in mIRC logs (timestamps have unknown local timezone).',
+  },
+  IRC_NICKNAME: {
+    friendlyLabel: 'IRC Nickname',
+    iconKey: 'user',
+    domain: 'USER',
+    nodeBg: '#052e16',
+    nodeBorder: '#22c55e',
+    nodeText: '#86efac',
+    badgeClass: 'bg-green-950/90 text-green-300 border-green-800',
+    whatIsDefault: 'An IRC handle recorded in mIRC logs (does NOT prove real-world identity).',
+  },
+  NEWSGROUP: {
+    friendlyLabel: 'Newsgroup Store',
+    iconKey: 'file',
+    domain: 'COMMAND',
+    nodeBg: '#451a03',
+    nodeBorder: '#f59e0b',
+    nodeText: '#fcd34d',
+    badgeClass: 'bg-amber-950/90 text-amber-300 border-amber-800',
+    whatIsDefault: 'An Outlook Express newsgroup DBX store (presence does NOT prove user authorship).',
+  },
   DEFAULT: {
     friendlyLabel: 'Forensic Entity',
     iconKey: 'tag',
@@ -306,14 +416,79 @@ export const RELATIONSHIP_META = {
     domain: 'SYSTEM',
     notable: true,
   },
-  DIRECTORY_CONTAINS_FILE: {
+  SHORTCUT_REFERENCES_FILE: {
+    friendlyLabel: 'Shortcut references file',
+    shortLabel: 'refs file',
+    tooltip: 'LNK shortcut points to this target file path (does NOT prove execution).',
+    domain: 'FILESYSTEM',
+    notable: false,
+  },
+  SHORTCUT_REFERENCES_VOLUME: {
+    friendlyLabel: 'Shortcut references volume',
+    shortLabel: 'refs volume',
+    tooltip: 'LNK shortcut records this storage volume serial.',
+    domain: 'FILESYSTEM',
+    notable: false,
+  },
+  SHARED_VOLUME_REFERENCE: {
+    friendlyLabel: 'Shared volume reference (inferred)',
+    shortLabel: 'shared volume',
+    tooltip: 'Two distinct shortcut files reference the same volume serial.',
+    domain: 'FILESYSTEM',
+    notable: true,
+  },
+  CROSS_ARTIFACT_FILE_REFERENCE: {
+    friendlyLabel: 'Cross-artifact file reference (inferred)',
+    shortLabel: 'cross-artifact file',
+    tooltip: 'Path referenced independently in both a Windows .lnk shortcut and IE history index.dat.',
+    domain: 'FILESYSTEM',
+    notable: true,
+  },
+  URL_BELONGS_TO_DOMAIN: {
+    friendlyLabel: 'URL belongs to domain',
+    shortLabel: 'belongs to',
+    tooltip: 'Parsed domain extracted verbatim from URL entry.',
+    domain: 'NETWORK',
+    notable: false,
+  },
+  CONVERSATION_USES_ENDPOINT: {
+    friendlyLabel: 'Conversation uses endpoint',
+    shortLabel: 'uses endpoint',
+    tooltip: 'PCAP conversation summary involves this IP:port endpoint.',
+    domain: 'NETWORK',
+    notable: false,
+  },
+  IRC_MESSAGE_IN_CHANNEL: {
+    friendlyLabel: 'IRC activity in channel',
+    shortLabel: 'in channel',
+    tooltip: 'Nickname recorded messages/actions in this IRC channel.',
+    domain: 'USER',
+    notable: false,
+  },
+  IRC_NICKNAME_CHANGED_TO: {
+    friendlyLabel: 'IRC nickname change',
+    shortLabel: 'nick changed',
+    tooltip: 'Observed IRC nick change line inside mIRC session log.',
+    domain: 'USER',
+    notable: true,
+  },
+  REGISTRY_VALUE_REFERENCES_URL: {
+    friendlyLabel: 'Registry value references URL',
+    shortLabel: 'refs URL',
+    tooltip: 'Registry key value (e.g., TypedURLs) stores this URL string.',
+    domain: 'SYSTEM',
+    notable: true,
+  },
+};
+
+  // Restore DIRECTORY_CONTAINS_FILE entry accidentally replaced above
+  RELATIONSHIP_META.DIRECTORY_CONTAINS_FILE = {
     friendlyLabel: 'Contains file or folder',
     shortLabel: 'contains',
     tooltip: 'Filesystem listing documents this file or subfolder inside the parent directory.',
     domain: 'FILESYSTEM',
     notable: false,
-  },
-};
+  };
 
 export const INVESTIGATION_CATEGORIES = [
   {
@@ -438,7 +613,7 @@ export function edgeMatchesCategory(edge, categoryId) {
   const cat = String(edge?.category || '').toUpperCase();
   switch (categoryId) {
     case 'USER_ACTIVITY':
-      return cat === 'IDENTITY' || [
+      return ['IDENTITY', 'IRC', 'COMMUNICATION'].includes(cat) || [
         'MEMBER_OF',
         'HAS_UID',
         'USER_HOME_DIRECTORY',
@@ -446,6 +621,8 @@ export function edgeMatchesCategory(edge, categoryId) {
         'COMMAND_REFERENCES_FILE',
         'EXECUTED_VIA_SUDO',
         'CORRELATED_EXECUTION',
+        'IRC_MESSAGE_IN_CHANNEL',
+        'IRC_NICKNAME_CHANGED_TO',
       ].includes(rtype);
     case 'AUTHENTICATION_ACTIVITY':
       return cat === 'AUTHENTICATION' || [
@@ -455,24 +632,31 @@ export function edgeMatchesCategory(edge, categoryId) {
         'CORRELATED_EXECUTION',
       ].includes(rtype);
     case 'NETWORK_ACTIVITY':
-      return cat === 'NETWORK' || [
+      return ['NETWORK', 'WEB'].includes(cat) || [
         'RESOLVES_TO',
         'CONFIGURED_NAMESERVER',
         'TARGETED_REMOTE_HOST',
         'COMMAND_REFERENCES_IP',
+        'URL_BELONGS_TO_DOMAIN',
+        'CONVERSATION_USES_ENDPOINT',
       ].includes(rtype);
     case 'SYSTEM_ACTIVITY':
-      return ['PACKAGE', 'SYSTEM'].includes(cat) || [
+      return ['PACKAGE', 'SYSTEM', 'REGISTRY'].includes(cat) || [
         'INSTALLED_PACKAGE',
         'STARTED_SERVICE',
         'RECORDED_KERNEL_EVENT',
+        'REGISTRY_VALUE_REFERENCES_URL',
       ].includes(rtype);
     case 'FILE_ACTIVITY':
-      return cat === 'FILESYSTEM' || [
+      return ['FILESYSTEM', 'CROSS_ARTIFACT'].includes(cat) || [
         'DIRECTORY_CONTAINS_FILE',
         'COMMAND_REFERENCES_FILE',
         'USER_HOME_DIRECTORY',
         'LOCATED_IN_DIRECTORY',
+        'SHORTCUT_REFERENCES_FILE',
+        'SHORTCUT_REFERENCES_VOLUME',
+        'SHARED_VOLUME_REFERENCE',
+        'CROSS_ARTIFACT_FILE_REFERENCE',
       ].includes(rtype);
     default:
       return true;
@@ -492,15 +676,15 @@ export function nodeMatchesCategory(node, categoryId, edges = []) {
 
   switch (categoryId) {
     case 'USER_ACTIVITY':
-      return ['USER_ACCOUNT', 'USER_GROUP', 'UID', 'SHELL_COMMAND', 'PERSON', 'ACCOUNT'].includes(ctype);
+      return ['USER_ACCOUNT', 'USER_GROUP', 'UID', 'SHELL_COMMAND', 'PERSON', 'ACCOUNT', 'IRC_CHANNEL', 'IRC_NICKNAME'].includes(ctype);
     case 'AUTHENTICATION_ACTIVITY':
       return ctype === 'PROCESS_SERVICE' && String(node?.name || node?.id || '').toLowerCase().includes('sshd');
     case 'NETWORK_ACTIVITY':
-      return ['IP_ADDRESS', 'HOSTNAME', 'LOCATION'].includes(ctype);
+      return ['IP_ADDRESS', 'HOSTNAME', 'LOCATION', 'DOMAIN', 'URL', 'NETWORK_ENDPOINT', 'NETWORK_CONVERSATION'].includes(ctype);
     case 'SYSTEM_ACTIVITY':
-      return ['SOFTWARE_PACKAGE', 'PROCESS_SERVICE', 'HARDWARE_EVENT', 'DEVICE', 'HOSTNAME', 'EVENT'].includes(ctype);
+      return ['SOFTWARE_PACKAGE', 'PROCESS_SERVICE', 'HARDWARE_EVENT', 'DEVICE', 'HOSTNAME', 'EVENT', 'APPLICATION', 'REGISTRY_KEY', 'NEWSGROUP'].includes(ctype);
     case 'FILE_ACTIVITY':
-      return ['DIRECTORY', 'FILE_ARTIFACT', 'EVIDENCE'].includes(ctype);
+      return ['DIRECTORY', 'FILE_ARTIFACT', 'FILE', 'STORAGE_VOLUME', 'EVIDENCE'].includes(ctype);
     default:
       return true;
   }
@@ -509,8 +693,15 @@ export function nodeMatchesCategory(node, categoryId, edges = []) {
 /**
  * Generates grounded, non-speculative explanations strictly from actual record metadata.
  */
-export function buildElementExplanation(element, elementType, allEdges = []) {
+export function buildElementExplanation(element, elementType, allEdges = [], nodesById = {}) {
   if (!element) return null;
+
+  const resolveEntityName = (idOrVal) => {
+    const k = String(idOrVal || '');
+    const node = nodesById?.[k];
+    if (node && (node.name || node.id)) return String(node.name || node.id);
+    return k;
+  };
 
   if (elementType === 'node') {
     const canonicalType = getCanonicalEntityType(element);
@@ -582,7 +773,7 @@ export function buildElementExplanation(element, elementType, allEdges = []) {
       timestamp: element.timestamp_raw || element.timestamp || null,
       connectedEdges,
       supportingEvidence: connectedEdges.slice(0, 8).map((ce) => ({
-        summary: `${ce.source} -> ${ce.target} (${getRelationshipMeta(ce).friendlyLabel})`,
+        summary: `${resolveEntityName(ce.source)} → ${resolveEntityName(ce.target)} (${getRelationshipMeta(ce).friendlyLabel})`,
         evidenceSource: ce.evidence_source || `${ce.source_artifact || ''}:${ce.source_line_reference || ''}`,
         edge: ce,
       })),
@@ -593,6 +784,8 @@ export function buildElementExplanation(element, elementType, allEdges = []) {
   const rMeta = getRelationshipMeta(element);
   const src = String(element.source || element.source_id || '');
   const tgt = String(element.target || element.target_id || '');
+  const srcName = resolveEntityName(src);
+  const tgtName = resolveEntityName(tgt);
   const classification = String(element.classification || 'OBSERVED').toUpperCase();
   const confidenceLevel = String(
     element.confidence_level || (element.confidence >= 0.99 ? 'HIGH' : element.confidence >= 0.7 ? 'MODERATE' : 'LOW')
@@ -615,6 +808,18 @@ export function buildElementExplanation(element, elementType, allEdges = []) {
   } else if (rMeta.rtype === 'TARGETED_REMOTE_HOST') {
     unknowns =
       'Correlates a recorded command target IP with host mapping metadata; without packet captures or logs from the remote host, actual connection establishment and data transfer remain unconfirmed.';
+  } else if (rMeta.rtype === 'SHORTCUT_REFERENCES_FILE' || rMeta.rtype === 'SHORTCUT_REFERENCES_VOLUME') {
+    unknowns =
+      'A Windows shortcut (.lnk) referencing a file or volume does NOT prove the target file was executed or opened.';
+  } else if (rMeta.rtype === 'SHARED_VOLUME_REFERENCE' || rMeta.rtype === 'CROSS_ARTIFACT_FILE_REFERENCE') {
+    unknowns =
+      'Inferred link created from matching identifiers across distinct artifacts; it highlights items worth examining together but does not prove causation or execution.';
+  } else if (rMeta.rtype === 'IRC_MESSAGE_IN_CHANNEL' || rMeta.rtype === 'IRC_NICKNAME_CHANGED_TO') {
+    unknowns =
+      'An IRC nickname does not prove real-world identity, and mIRC timestamps reflect unknown local clock time (no UTC fabricated).';
+  } else if (rMeta.rtype === 'REGISTRY_VALUE_REFERENCES_URL') {
+    unknowns =
+      'Registry key last-write timestamps apply to the key container, not necessarily to this individual value, and stored URLs do not prove sustained browsing.';
   } else if (rMeta.rtype === 'RECORDED_KERNEL_EVENT') {
     unknowns =
       'Documents a kernel hardware notification on the host only; does not establish which user physically connected the device, its serial/vendor details, or whether data was mounted or transferred.';
@@ -630,14 +835,14 @@ export function buildElementExplanation(element, elementType, allEdges = []) {
     : [{ summary: evidenceSource, timestamp: timestampDisplay }];
 
   return {
-    title: `${src} -> ${tgt}`,
+    title: `${srcName} → ${tgtName}`,
     subtitle: `${rMeta.friendlyLabel} (${rMeta.rtype})`,
     iconKey: rMeta.restrainedHighlight ? 'alert' : 'link',
     classification,
     confidenceLevel,
     derivationMethod,
     whatIsThis: rMeta.tooltip,
-    whyRelevant: `Connects "${src}" to "${tgt}" under ${String(element.category || rMeta.domain).toLowerCase()} correlation via ${derivationMethod.replace(/_/g, ' ').toLowerCase()}.`,
+    whyRelevant: `Connects "${srcName}" to "${tgtName}" under ${String(element.category || rMeta.domain).toLowerCase()} correlation via ${derivationMethod.replace(/_/g, ' ').toLowerCase()}.`,
     whatEstablished: description,
     whatRemainsUnknown: unknowns,
     sourceArtifact: sourceArtifact || evidenceSource,

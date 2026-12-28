@@ -313,6 +313,8 @@ async def detect_anomalies_node(state: CaseState) -> CaseState:
                 f"{contradictions_count} contradictions. Evidence evaluation complete."
             )
 
+        is_win = (state.case_profile == "WINDOWS_SCHARDT_004")
+        produced_count = anomalies_count if is_win else contradictions_count
         _record_agent_telemetry(
             state=state,
             agent_name="AnomalyDetectionAgent",
@@ -320,14 +322,14 @@ async def detect_anomalies_node(state: CaseState) -> CaseState:
             start_iso=start_iso,
             input_summary=f"Evaluated {len(state.knowledge_graph_edges)} relationships and {len(state.raw_findings)} findings.",
             output_summary=out_summary,
-            records_count=contradictions_count,
+            records_count=produced_count,
             status="COMPLETED",
             replanning=replanning,
             extra_metrics={
                 "anomalies_count": anomalies_count,
                 "gaps_count": gaps_count,
                 "contradictions_count": contradictions_count,
-                "records_produced_meaning": "evidence_contradictions",
+                "records_produced_meaning": "detected_anomalies" if is_win else "evidence_contradictions",
             },
         )
     except Exception as e:
@@ -358,22 +360,27 @@ async def replan_investigation_node(state: CaseState) -> CaseState:
     init_task_count = len(state.tasks)
     task_counter = init_task_count + 1
 
-    for tool in timeline_tools:
-        for ev in state.evidence_items:
-            key = (tool.name, ev.get("id"))
-            if key not in existing_keys:
-                existing_keys.add(key)
-                state.tasks.append(TaskStep(
-                    task_id=f"TASK-{task_counter:03d}",
-                    task_type="TIMELINE_RECONSTRUCTION",
-                    tool_name=tool.name,
-                    objective=f"Extract chronological events from '{ev.get('file_name', 'evidence')}'",
-                    evidence_id=ev.get("id"),
-                    file_name=ev.get("file_name")
-                ))
-                task_counter += 1
-    new_tasks = len(state.tasks) - init_task_count
-    state.execution_logs.append(f"[Planner Agent] Formulated follow-up iteration tasks.")
+    # Do NOT schedule text TimelineExtractor tasks onto binary Windows artifacts
+    if state.case_profile == "WINDOWS_SCHARDT_004":
+        new_tasks = 0
+        state.execution_logs.append("[Planner Agent] Windows profile replanning: no unanalyzed text timeline artifacts added.")
+    else:
+        for tool in timeline_tools:
+            for ev in state.evidence_items:
+                key = (tool.name, ev.get("id"))
+                if key not in existing_keys:
+                    existing_keys.add(key)
+                    state.tasks.append(TaskStep(
+                        task_id=f"TASK-{task_counter:03d}",
+                        task_type="TIMELINE_RECONSTRUCTION",
+                        tool_name=tool.name,
+                        objective=f"Extract chronological events from '{ev.get('file_name', 'evidence')}'",
+                        evidence_id=ev.get("id"),
+                        file_name=ev.get("file_name")
+                    ))
+                    task_counter += 1
+        new_tasks = len(state.tasks) - init_task_count
+        state.execution_logs.append(f"[Planner Agent] Formulated follow-up iteration tasks.")
     _record_agent_telemetry(
         state=state,
         agent_name="PlannerAgent",
@@ -420,6 +427,145 @@ async def generate_leads_node(state: CaseState) -> CaseState:
         )
         raise e
     return state
+
+async def reconstruct_activities_node(state: CaseState) -> CaseState:
+    """Milestone 3: Deterministic Windows activity-chain & hypothesis reconstruction (Case 003 untouched)."""
+    if state.case_profile != "WINDOWS_SCHARDT_004":
+        return state
+    start_t = time.time()
+    start_iso = datetime.now(timezone.utc).isoformat()
+    try:
+        from app.evidence.windows_activity_reconstruction import build_activity_reconstruction_bundle
+        bundle = state.parsed_windows_bundle or {}
+        if bundle.get("activity_reconstruction_inputs"):
+            res = build_activity_reconstruction_bundle(
+                case_id=state.case_id,
+                **bundle["activity_reconstruction_inputs"],
+            )
+            state.reconstructed_activities = res["activities"]
+            state.activity_chains = res["activity_chains"]
+            state.investigative_hypotheses = res["hypotheses"]
+            # Preserve any existing leads; do NOT silently overwrite or duplicate
+            existing_ids = {l.get("lead_id") for l in (state.proposed_leads or []) if isinstance(l, dict)}
+            for new_lead in res.get("leads", []):
+                if new_lead.get("lead_id") not in existing_ids:
+                    state.proposed_leads.append(new_lead)
+                    existing_ids.add(new_lead.get("lead_id"))
+            _record_agent_telemetry(
+                state=state,
+                agent_name="ActivityReconstructionAgent",
+                start_time=start_t,
+                start_iso=start_iso,
+                input_summary=f"Deterministic reconstruction across Case {state.case_number}.",
+                output_summary=(
+                    f"Reconstructed {res['activities_count']} activities, {res['chains_count']} chains, "
+                    f"{res['supporting_findings_count']} supporting findings, {res['leads_count']} actionable leads."
+                ),
+                records_count=res["activities_count"],
+                status="COMPLETED",
+            )
+    except Exception as exc:
+        _record_agent_telemetry(
+            state=state,
+            agent_name="ActivityReconstructionAgent",
+            start_time=start_t,
+            start_iso=start_iso,
+            input_summary="Activity reconstruction",
+            output_summary="Failed to reconstruct activities",
+            records_count=0,
+            status="FAILED",
+            error=str(exc),
+        )
+        raise exc
+    return state
+
+
+async def investigation_reasoning_node(state: CaseState) -> CaseState:
+    """Milestone 4B.1: Optional gated reasoning + claim-verification node (disabled by default)."""
+    if state.case_profile != "WINDOWS_SCHARDT_004":
+        return state
+    from app.core.config import settings
+    from app.services.gemini_provider import is_external_processing_authorized
+    from app.services.goal_driven_reasoning import run_bounded_adaptive_reasoning
+    from app.services.investigation_tools import BoundedInvestigationToolbox
+    from app.services.llm_reasoning import build_reasoning_context
+
+    bundle = state.parsed_windows_bundle or {}
+    mock_provider = bundle.get("_mock_reasoning_provider")
+    if mock_provider is None:
+        authorized, reason = is_external_processing_authorized(
+            case_id=state.case_id,
+            llm_enabled=settings.LLM_ENABLED,
+            external_approved=settings.EXTERNAL_EVIDENCE_PROCESSING_APPROVED,
+        )
+        if not authorized:
+            state.llm_used = False
+            state.execution_logs.append(f"[InvestigationReasoningAgent] Skipped ({reason}); retaining deterministic output.")
+            return state
+        return state
+
+    start_t = time.time()
+    start_iso = datetime.now(timezone.utc).isoformat()
+    reviewed_req = bundle.get("_reviewed_reasoning_request")
+    req = reviewed_req if reviewed_req is not None else build_reasoning_context(
+        case_id=state.case_id,
+        activities=state.reconstructed_activities,
+        activity_chains=state.activity_chains,
+        supporting_findings=[],
+        existing_hypotheses=state.investigative_hypotheses,
+        negative_findings=[],
+    )
+    toolbox = BoundedInvestigationToolbox(
+        case_id=state.case_id,
+        activities=state.reconstructed_activities,
+        relationships=state.knowledge_graph_edges,
+        timeline_events=state.timeline_events,
+        max_tool_calls=6,
+    )
+    res = run_bounded_adaptive_reasoning(
+        request=req,
+        provider=mock_provider,
+        toolbox=toolbox,
+        existing_leads=state.proposed_leads,
+        max_passes=2,
+        max_input_tokens=settings.LLM_MAX_INPUT_TOKENS,
+        timeout_seconds=settings.LLM_TIMEOUT_SECONDS,
+    )
+    if res["llm_used"]:
+        state.llm_used = True
+        for hdict in res["verified_hypotheses"]:
+            state.investigative_hypotheses.append({**hdict, "source": "LLM_CANDIDATE"})
+        _record_agent_telemetry(
+            state=state,
+            agent_name="InvestigationReasoningAgent",
+            start_time=start_t,
+            start_iso=start_iso,
+            input_summary=f"Adaptive reasoning ({res['provider_kind']}, passes={res['passes_executed']}, tools={res['tool_calls_used']}).",
+            output_summary=f"Accepted {len(res['verified_hypotheses'])} verified candidate hypothesis(es).",
+            records_count=len(res["verified_hypotheses"]),
+            status="COMPLETED",
+            extra_metrics={
+                "provider_kind": res["provider_kind"],
+                "is_mock": res["is_mock"],
+                "passes_executed": res["passes_executed"],
+                "tool_calls_used": res["tool_calls_used"],
+                "usage": res.get("usage_total"),
+            },
+        )
+    else:
+        state.llm_used = False
+        _record_agent_telemetry(
+            state=state,
+            agent_name="InvestigationReasoningAgent",
+            start_time=start_t,
+            start_iso=start_iso,
+            input_summary="Adaptive reasoning fallback triggered.",
+            output_summary=f"Fallback ({res['fallback_reason']}); deterministic state preserved.",
+            records_count=0,
+            status="COMPLETED",
+        )
+    return state
+
 
 async def prepare_human_review_node(state: CaseState) -> CaseState:
     """COMPLETE: Prepare human-in-the-loop review board summary."""
@@ -474,6 +620,8 @@ def build_investigation_graph():
     builder.add_node("detect_anomalies", detect_anomalies_node)
     builder.add_node("replan_investigation", replan_investigation_node)
     builder.add_node("generate_leads", generate_leads_node)
+    builder.add_node("reconstruct_activities", reconstruct_activities_node)
+    builder.add_node("investigation_reasoning", investigation_reasoning_node)
     builder.add_node("prepare_human_review", prepare_human_review_node)
 
     # Set Entry Point
@@ -486,17 +634,19 @@ def build_investigation_graph():
     builder.add_edge("reconstruct_timeline", "correlate_findings")
     builder.add_edge("correlate_findings", "detect_anomalies")
 
-    # Dynamic Evaluation Edge: REPLAN or VERIFY/LEADS
+    # Dynamic Evaluation Edge: REPLAN or RECONSTRUCT_ACTIVITIES -> LEADS
     builder.add_conditional_edges(
         "detect_anomalies",
         should_continue,
         {
             "replan_investigation": "replan_investigation",
-            "generate_leads": "generate_leads"
+            "generate_leads": "reconstruct_activities",
         }
     )
 
     builder.add_edge("replan_investigation", "execute_evidence_analysis")
+    builder.add_edge("reconstruct_activities", "investigation_reasoning")
+    builder.add_edge("investigation_reasoning", "generate_leads")
     builder.add_edge("generate_leads", "prepare_human_review")
     builder.add_edge("prepare_human_review", END)
 

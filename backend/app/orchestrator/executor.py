@@ -60,6 +60,10 @@ async def executor_node(state: CaseState) -> CaseState:
 
         for target_evidence in target_evidences:
             file_path = target_evidence.get("file_path")
+            ev_ftype = str(target_evidence.get("file_type") or "").upper()
+            if ev_ftype in ("DISK_IMAGE", "DISK_IMAGE_SEGMENT", "WINDOWS_LNK", "PCAP_CAPTURE", "WINDOWS_REGISTRY_HIVE", "WINDOWS_REGISTRY_TX_LOG", "OUTLOOK_EXPRESS_DBX", "IE_INDEX_DAT"):
+                logger.info(f"[Executor Node] Skipping text read for binary artifact '{target_evidence.get('file_name')}'.")
+                continue
             text_content, read_meta = EvidenceService.read_text_artifact(
                 target_evidence, allow_placeholder_name_fallback=True
             )

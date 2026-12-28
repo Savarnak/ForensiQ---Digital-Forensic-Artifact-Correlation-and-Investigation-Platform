@@ -12,6 +12,7 @@ import {
   ChevronRight
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { formatCaseDisplayLabel } from '../utils/investigationExplainer';
 
 export default function Header({
   systemStatus,
@@ -51,12 +52,15 @@ export default function Header({
       {/* 2. CENTER: Responsive Active Case Context Strip */}
       {activeCase ? (
         <div className="hidden md:flex flex-1 items-center gap-2 lg:gap-2.5 bg-slate-900/90 border border-slate-800/90 px-2.5 lg:px-3 py-1 rounded-lg text-xs font-mono min-w-0 max-w-[330px] lg:max-w-[440px] xl:max-w-2xl">
-          {/* Active Case Number */}
+          {/* Active Case Display Label (Simplified vs Technical in Expert View) */}
           <div className="flex items-center space-x-1.5 min-w-0 flex-1 overflow-hidden">
             <div className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0 animate-pulse" />
             <span className="text-slate-400 text-[11px] shrink-0">CASE:</span>
-            <span className="text-cyan-300 font-semibold tracking-tight text-[11px] truncate" title={activeCase.case_number}>
-              {activeCase.case_number}
+            <span
+              className="text-cyan-300 font-semibold tracking-tight text-[11px] truncate"
+              title={`${formatCaseDisplayLabel(activeCase)} (${activeCase.case_number})`}
+            >
+              {isTechnicalView ? activeCase.case_number : formatCaseDisplayLabel(activeCase)}
             </span>
           </div>
 
@@ -78,10 +82,13 @@ export default function Header({
 
           <span className="text-slate-700 shrink-0 hidden xl:inline">|</span>
 
-          {/* Cryptographic SHA-256 Assurance */}
-          <div className="hidden xl:flex items-center space-x-1 text-emerald-400 shrink-0 text-[10px]">
+          {/* Evidence Integrity Assurance (accurate for mixed cloud / metadata-only / restricted cases) */}
+          <div
+            className="hidden xl:flex items-center space-x-1 text-emerald-400 shrink-0 text-[10px]"
+            title="Source SHA-256 fingerprints are recorded. Some items are metadata-only or restricted local-only and are not stored in cloud storage."
+          >
             <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-            <span className="text-emerald-300 font-medium">SHA-256 VERIFIED</span>
+            <span className="text-emerald-300 font-medium">HASHES RECORDED</span>
           </div>
         </div>
       ) : (
@@ -92,7 +99,7 @@ export default function Header({
 
       {/* 3. RIGHT: Controls, View Mode, Health & Session */}
       <div className="flex items-center space-x-2 shrink-0">
-        {/* View Mode Toggle: Plain-English Investigator vs Technical View */}
+        {/* View Mode Toggle: Simplified View (default) vs Forensic Expert View */}
         {onToggleTechnicalView && (
           <button
             onClick={onToggleTechnicalView}
@@ -101,17 +108,17 @@ export default function Header({
                 ? 'bg-amber-950/70 text-amber-300 border-amber-800/80 hover:bg-amber-900/60'
                 : 'bg-cyan-950/60 text-cyan-300 border-cyan-800/70 hover:bg-cyan-900/50'
             }`}
-            title="Toggle between human-readable Investigator View and deep Technical View"
+            title="Switch between Simplified View (plain-English investigation explanations) and Forensic Expert View (raw hashes, metadata, provenance, and parser diagnostics)"
           >
             {isTechnicalView ? (
               <>
                 <Terminal className="w-3 h-3 text-amber-400 shrink-0" />
-                <span className="text-[10px] font-mono font-bold tracking-tight">TECHNICAL</span>
+                <span className="text-[10px] font-mono font-bold tracking-tight">EXPERT VIEW</span>
               </>
             ) : (
               <>
                 <BookOpen className="w-3 h-3 text-cyan-400 shrink-0" />
-                <span className="text-[10px] font-sans font-bold tracking-tight">INVESTIGATOR</span>
+                <span className="text-[10px] font-sans font-bold tracking-tight">SIMPLIFIED VIEW</span>
               </>
             )}
           </button>

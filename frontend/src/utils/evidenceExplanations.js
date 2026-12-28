@@ -250,10 +250,131 @@ export const EVIDENCE_EXPLANATIONS = {
   }
 };
 
+const WINDOWS_ARTIFACT_INFO = {
+  WINDOWS_REGISTRY_HIVE: {
+    displayName: 'Windows Registry Hive',
+    category: 'Windows Registry',
+    shortDescription: 'Binary Windows Registry database storing user settings, TypedURLs, UserAssist, and Run/MRU keys.',
+    whatItContains: 'Hierarchical key/value configuration store. Key last-write times do NOT equal individual value modification times.',
+  },
+  WINDOWS_REGISTRY_TX_LOG: {
+    displayName: 'Registry Transaction Log',
+    category: 'Registry Transaction Logs',
+    shortDescription: 'Registry recovery/transaction log (.LOG) accompanying a primary hive.',
+    whatItContains: 'Header and transaction metadata only; full dirty-page recovery is marked partial.',
+  },
+  WINDOWS_LNK: {
+    displayName: 'Windows Shortcut (.lnk)',
+    category: 'Windows Shortcut Files',
+    shortDescription: 'MS-SHLLINK shortcut referencing target files, volumes, and embedded target timestamps.',
+    whatItContains: 'Target path, volume serial, relative path, and embedded MAC times (not proof of file execution).',
+  },
+  IE_INDEX_DAT: {
+    displayName: 'IE History / Cache Index',
+    category: 'Browser History & Cache Index',
+    shortDescription: 'Legacy Internet Explorer index.dat URL cache or history database.',
+    whatItContains: 'URL records, access timestamps, domains, and cache references (cached items do not prove intentional browsing).',
+  },
+  OUTLOOK_EXPRESS_DBX: {
+    displayName: 'Outlook Express DBX Store',
+    category: 'Outlook Express DBX',
+    shortDescription: 'Legacy email or newsgroup message store (.dbx).',
+    whatItContains: 'Message headers, metadata, subjects, and folder index records (newsgroup stores do not prove user authorship).',
+  },
+  MIRC_LOG: {
+    displayName: 'mIRC Communication Log',
+    category: 'IRC Communication Logs',
+    shortDescription: 'Plain-text IRC channel/session log recorded in local system clock.',
+    whatItContains: 'Channel names, nicknames, messages, and join/part/quit events (timezone unknown; no UTC fabricated).',
+  },
+  PCAP_CAPTURE: {
+    displayName: 'Network Packet Capture (PCAP)',
+    category: 'Network Packet Captures',
+    shortDescription: 'Classic little-endian PCAP v2.4 network capture recording captured frames.',
+    whatItContains: 'Packet timestamps, IP endpoints, ports, transport protocols, and conversation summaries.',
+  },
+  IE_COOKIE_TEXT: {
+    displayName: 'Internet Explorer Cookie',
+    category: 'Cookies',
+    shortDescription: 'Legacy IE cookie file referencing associated domain and expiration metadata.',
+    whatItContains: 'Domain, cookie names, flags, and timestamps (sensitive cookie values are redacted).',
+  },
+  INI_CONFIG: {
+    displayName: 'Application Configuration (.ini)',
+    category: 'Application Configuration',
+    shortDescription: 'Structured INI settings file (e.g., mIRC or desktop preferences).',
+    whatItContains: 'Sections, keys, preferences, and referenced servers (secrets redacted; config != proof of connection).',
+  },
+  INTERNET_SHORTCUT_URL: {
+    displayName: 'Internet Shortcut (.url)',
+    category: 'Internet Shortcuts',
+    shortDescription: 'Windows URL shortcut file pointing to a web or remote resource.',
+    whatItContains: 'Referenced URL string and shortcut metadata (not proof the target was visited).',
+  },
+  BOOKMARK_FILE: {
+    displayName: 'Bookmark Configuration',
+    category: 'Application Configuration',
+    shortDescription: 'Stored bookmark reference file.',
+    whatItContains: 'Bookmark paths or URL references.',
+  },
+  ACQUISITION_LOG: {
+    displayName: 'Acquisition Provenance Log',
+    category: 'Acquisition Provenance',
+    shortDescription: 'Forensic acquisition tool log documenting disk image segments and verified MD5 digests.',
+    whatItContains: 'Acquisition mode, drive geometry, segment sector ranges, and expected MD5 values.',
+  },
+};
+
+export function getWindowsEvidenceStatus(ev) {
+  const meta = ev?.extracted_metadata || {};
+  const procStatus = String(meta.parser_support_status || '').toUpperCase();
+  const tier = String(meta.storage_tier || '').toUpperCase();
+  const storagePolicy = String(meta.storage_policy || '').toUpperCase();
+  const cloudClass = String(meta.cloud_classification || meta.privacy_classification || '').toUpperCase();
+  const excl = String(meta.exclusion_reason || '').toUpperCase();
+  const ftype = String(meta.detected_type || ev?.file_type || '').toUpperCase();
+
+  if (
+    tier === 'RESTRICTED_LOCAL_ONLY' ||
+    storagePolicy === 'RESTRICTED_LOCAL_ONLY' ||
+    cloudClass === 'RESTRICTED_LOCAL_ONLY' ||
+    excl.includes('RESTRICTED_LOCAL_ONLY') ||
+    excl.includes('PRIVACY') ||
+    excl.includes('SENSITIVE') ||
+    meta.restricted_local_only === true
+  ) {
+    return {
+      status: 'RESTRICTED_LOCAL_ONLY',
+      label: 'Restricted (Local Only)',
+      isContentBlocked: true,
+      reason: 'Kept strictly local for privacy and security; raw file is excluded from cloud storage. Sanitized metadata and derived findings remain available.'
+    };
+  }
+  if (excl.includes('QUARANTINED_EXECUTABLE') || procStatus === 'QUARANTINED_EXECUTABLE') {
+    return { status: 'QUARANTINED', label: 'Quarantined', isContentBlocked: true, reason: 'Executable binary quarantined for metadata-only safety; never execute.' };
+  }
+  if (excl.includes('DEFERRED_MULTIMODAL') || procStatus === 'DEFERRED_PHASE6_MULTIMODAL' || ftype.startsWith('IMAGE_') || ftype === 'AUDIO_WAV') {
+    return { status: 'DEFERRED_MULTIMODAL', label: 'Deferred Multimodal', isContentBlocked: true, reason: 'Deferred to multimodal Phase 6 pipeline; metadata-only in this release.' };
+  }
+  if (tier === 'METADATA_ONLY' || meta.upload_eligible === false) {
+    if (excl.includes('UNSUPPORTED') || procStatus === 'UNSUPPORTED') {
+      return { status: 'UNSUPPORTED', label: 'Unsupported (Metadata Only)', isContentBlocked: true, reason: 'Unsupported artifact type; metadata recorded only (not uploaded).' };
+    }
+    return { status: 'METADATA_ONLY', label: 'Metadata Only', isContentBlocked: true, reason: excl ? `Excluded from cloud upload (${excl.replace(/_/g, ' ').toLowerCase()}).` : 'Metadata-only record; no uploaded object available.' };
+  }
+  if (ftype === 'WINDOWS_REGISTRY_TX_LOG' || String(ev?.file_name || '').toLowerCase() === 'folders.dbx') {
+    return { status: 'PARTIAL', label: 'Partial', isContentBlocked: false, reason: 'Parsed with explicit format/safety-cap partial coverage.' };
+  }
+  if (Array.isArray(meta.warnings) && meta.warnings.length > 0) {
+    return { status: 'PARSED_WITH_WARNINGS', label: 'Parsed w/ Warnings', isContentBlocked: false, reason: meta.warnings.join(' ') };
+  }
+  return { status: 'PARSED', label: 'Parsed', isContentBlocked: false, reason: 'Uploaded to isolated S3 namespace and SHA-256 verified.' };
+}
+
 /**
- * Returns user-friendly presentation details for any evidence file
+ * Returns user-friendly presentation details for any evidence file (Linux or Windows).
  */
-export function getEvidenceFriendlyInfo(fileName) {
+export function getEvidenceFriendlyInfo(fileName, ev = null) {
   if (!fileName || typeof fileName !== 'string') {
     return {
       displayName: 'Unknown Artifact',
@@ -261,12 +382,45 @@ export function getEvidenceFriendlyInfo(fileName) {
       shortDescription: 'Forensic evidence item without specified filename.',
       whatItContains: 'Binary or text artifact data.',
       aiObservations: [],
-      technicalContext: 'N/A'
+      technicalContext: 'N/A',
+      evidenceStatus: { status: 'UNSUPPORTED', label: 'Unknown', isContentBlocked: true, reason: 'No filename metadata.' }
+    };
+  }
+
+  const meta = ev?.extracted_metadata || {};
+  const isWindows = meta.case_profile === 'WINDOWS_SCHARDT_004' || Boolean(WINDOWS_ARTIFACT_INFO[meta.detected_type || ev?.file_type]);
+
+  if (isWindows) {
+    const det = String(meta.detected_type || ev?.file_type || '').toUpperCase();
+    const info = WINDOWS_ARTIFACT_INFO[det];
+    const st = getWindowsEvidenceStatus(ev);
+    if (info) {
+      return {
+        displayName: fileName,
+        category: info.category,
+        shortDescription: info.shortDescription,
+        whatItContains: info.whatItContains,
+        aiObservations: [],
+        technicalContext: `${meta.source_group || 'WINDOWS'}:${meta.relative_path || fileName} • ${det}`,
+        evidenceStatus: st,
+      };
+    }
+    return {
+      displayName: fileName,
+      category: st.status === 'QUARANTINED' ? 'Quarantined Executables' : st.status === 'DEFERRED_MULTIMODAL' ? 'Deferred Multimodal' : 'Unsupported / Metadata Only',
+      shortDescription: st.reason,
+      whatItContains: 'Preserved strictly as metadata (hash, relative path, size, classification). Not uploaded or executed.',
+      aiObservations: [],
+      technicalContext: `${meta.source_group || 'WINDOWS'}:${meta.relative_path || fileName} • ${det || 'UNKNOWN'}`,
+      evidenceStatus: st,
     };
   }
 
   if (EVIDENCE_EXPLANATIONS[fileName]) {
-    return EVIDENCE_EXPLANATIONS[fileName];
+    return {
+      ...EVIDENCE_EXPLANATIONS[fileName],
+      evidenceStatus: { status: 'PARSED', label: 'Verified', isContentBlocked: false, reason: 'SHA-256 verified against Case 003 baseline.' }
+    };
   }
 
   // Handle image files
@@ -285,7 +439,8 @@ export function getEvidenceFriendlyInfo(fileName) {
           corroborated: true
         }
       ],
-      technicalContext: `Image file â€¢ /home/student/PICS/${fileName}`
+      technicalContext: `Image file • /home/student/PICS/${fileName}`,
+      evidenceStatus: { status: 'PARSED', label: 'Verified', isContentBlocked: false, reason: 'SHA-256 verified.' }
     };
   }
 
@@ -305,7 +460,8 @@ export function getEvidenceFriendlyInfo(fileName) {
           corroborated: true
         }
       ],
-      technicalContext: `Audio file â€¢ /home/student/MUSIC/${fileName}`
+      technicalContext: `Audio file • /home/student/MUSIC/${fileName}`,
+      evidenceStatus: { status: 'PARSED', label: 'Verified', isContentBlocked: false, reason: 'SHA-256 verified.' }
     };
   }
 
@@ -313,17 +469,10 @@ export function getEvidenceFriendlyInfo(fileName) {
   return {
     displayName: fileName,
     category: 'Digital Forensic Record',
-    shortDescription: 'Forensic artifact extracted from the 30 GB Ubuntu reference disk.',
+    shortDescription: 'Forensic artifact associated with the selected investigation.',
     whatItContains: 'System or laboratory reference record.',
-    aiObservations: [
-      {
-        title: 'Cryptographically Verified Artifact',
-        detail: `File preserved under read-only custody.`,
-        significance: 'Part of the 36 non-raw reference artifacts examined.',
-        status: 'VERIFIED_OBSERVATION',
-        corroborated: true
-      }
-    ],
-    technicalContext: fileName
+    aiObservations: [],
+    technicalContext: fileName,
+    evidenceStatus: { status: 'PARSED', label: 'Verified', isContentBlocked: false, reason: 'SHA-256 recorded.' }
   };
 }

@@ -18,6 +18,7 @@ from app.models.case import Case
 from app.models.lead import Lead, LeadStatus, LEAD_DISCLAIMER_TEXT
 from app.models.evidence import Evidence
 from app.models.finding import Finding
+from app.models.run import InvestigationRun
 from app.models.entity import Entity
 from app.models.relationship import Relationship
 from app.models.audit import AuditEvent
@@ -90,19 +91,38 @@ async def activate_benchmark_case_003(
             detail="Benchmark CASE-003 not found in database. Please run Phase 7 dataset initialization."
         )
 
-    # Ensure current user has access by assigning if user is an investigator and case is assigned to prior test user
-    if current_user and current_user.role in (UserRole.ADMIN, UserRole.INVESTIGATOR, UserRole.REVIEWER):
-        if not case_obj.assigned_investigator_id or current_user.role == UserRole.ADMIN:
-            case_obj.assigned_investigator_id = current_user.id
-            await db.commit()
-            await db.refresh(case_obj)
-        elif case_obj.assigned_investigator_id != current_user.id and current_user.role != UserRole.ADMIN:
-            # Grant investigator access idempotently
-            case_obj.assigned_investigator_id = current_user.id
-            await db.commit()
-            await db.refresh(case_obj)
-
+    # Read-only activation: never reassign shared benchmark ownership on investigator activation
     logger.info(f"Activated benchmark case: {case_obj.case_number} ({case_obj.id}) for user {getattr(current_user, 'username', 'anonymous')}")
+    return case_obj
+
+@router.post("/cases/activate-benchmark/case-004", response_model=CaseResponse)
+@router.post("/cases/load-benchmark/case-004", response_model=CaseResponse)
+async def activate_benchmark_case_004(
+    current_user: Optional[User] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Idempotently activates the Windows benchmark CASE-2004-NIST-SCHARDT-004 (read-only).
+    Never modifies Case 003 or overwrites existing investigator assignments.
+    """
+    CASE_004_ID = "3cafbc82-f6b0-4979-a81f-1626a62ee076"
+    CASE_004_NUMBER = "CASE-2004-NIST-SCHARDT-004"
+
+    stmt = select(Case).filter(Case.id == CASE_004_ID)
+    res = await db.execute(stmt)
+    case_obj = res.scalars().first()
+    if not case_obj:
+        stmt_num = select(Case).filter(Case.case_number == CASE_004_NUMBER)
+        res_num = await db.execute(stmt_num)
+        case_obj = res_num.scalars().first()
+
+    if not case_obj:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Benchmark CASE-004 not found in database. Please run Case 004 ingestion first."
+        )
+
+    logger.info(f"Activated Windows benchmark case: {case_obj.case_number} ({case_obj.id}) for user {getattr(current_user, 'username', 'anonymous')}")
     return case_obj
 
 @router.get("/cases", response_model=List[CaseResponse])
@@ -161,8 +181,22 @@ async def get_case_entities(
 
     if persisted_count == 0:
         from app.services.lead_service import LeadService
+        from app.parsers.dispatcher import CASE_PROFILE_WINDOWS_004
         ev_res = await db.execute(select(Evidence).filter(Evidence.case_id == case_id))
         ev_items = [{"id": e.id, "file_name": e.file_name, "file_path": e.file_path, "file_type": e.file_type, "hash_sha256": e.hash_sha256} for e in ev_res.scalars().all()]
+        case_profile = LeadService.get_case_profile(case_obj, ev_items)
+
+        if case_profile == CASE_PROFILE_WINDOWS_004:
+            return {
+                "items": [],
+                "total": 0,
+                "page": page,
+                "limit": limit,
+                "total_pages": 1,
+                "case_profile": case_profile,
+                "is_evidence_verified": False,
+                "status": "NO_PERSISTED_ENTITIES",
+            }
 
         if LeadService.is_linux_forensic_case(case_obj, ev_items):
             from app.correlation.forensic_relationship_engine import ForensicRelationshipCorrelationEngine
@@ -299,8 +333,10 @@ async def get_case_relationships(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Case not found.")
 
     from app.services.lead_service import LeadService
+    from app.parsers.dispatcher import CASE_PROFILE_WINDOWS_004
     ev_res = await db.execute(select(Evidence).filter(Evidence.case_id == case_id))
     ev_items = [{"id": e.id, "file_name": e.file_name, "file_path": e.file_path, "file_type": e.file_type, "hash_sha256": e.hash_sha256} for e in ev_res.scalars().all()]
+    case_profile = LeadService.get_case_profile(case_obj, ev_items)
     is_linux_case = LeadService.is_linux_forensic_case(case_obj, ev_items)
 
     # Base query
@@ -310,8 +346,23 @@ async def get_case_relationships(
     total_res = await db.execute(count_query)
     total_count = total_res.scalar() or 0
 
-    # Use reconstruction only as a fallback when no persisted Relationship records exist
+    # Use Linux reconstruction strictly for Linux cases when no persisted Relationship records exist
     if total_count == 0:
+        if case_profile == CASE_PROFILE_WINDOWS_004 or not is_linux_case:
+            return {
+                "items": [],
+                "total": 0,
+                "page": page,
+                "limit": limit,
+                "total_pages": 1,
+                "has_next": False,
+                "has_prev": False,
+                "case_id": case_id,
+                "case_profile": case_profile,
+                "relationship_type_filter": relationship_type,
+                "is_evidence_verified": False,
+                "status": "NO_PERSISTED_RELATIONSHIPS",
+            }
         from app.correlation.forensic_relationship_engine import ForensicRelationshipCorrelationEngine
         entities_by_id = {
             e["id"]: e for e in ForensicRelationshipCorrelationEngine.extract_entities(ev_items)
@@ -828,4 +879,113 @@ async def get_case_leads(
         "total_leads": len(serialized),
         "leads": serialized,
         "disclaimer": LEAD_DISCLAIMER_TEXT,
+    }
+
+
+SUPPLEMENTAL_FINDING_TYPES = (
+    "RECONSTRUCTED_ACTIVITY",
+    "ACTIVITY_RELATIONSHIP",
+    "ACTIVITY_CHAIN",
+    "SUPPORTING_FINDING",
+    "DETERMINISTIC_HYPOTHESIS",
+    "HISTORICAL_AI_HYPOTHESIS",
+    "AGENT_TELEMETRY",
+)
+
+
+@router.get("/cases/{case_id}/findings")
+async def get_case_findings(
+    case_id: str,
+    finding_type: Optional[str] = None,
+    page: int = 1,
+    limit: int = 50,
+    current_user: Optional[User] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    GET /api/cases/{case_id}/findings
+    Authenticated, strictly read-only, case-scoped endpoint exposing persisted
+    findings (including M6B supplemental intelligence types) with deterministic
+    ordering and pagination. Never triggers writes or investigation runs.
+    """
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    await AuthorizationService.get_authorized_case(db, case_id, current_user, require_investigator_ownership=False)
+
+    page = max(1, page)
+    limit = max(1, min(limit, 200))
+
+    base_filters = [Finding.case_id == case_id]
+    if finding_type and finding_type.strip() and finding_type.strip().upper() != "ALL":
+        base_filters.append(Finding.finding_type == finding_type.strip().upper())
+
+    total_res = await db.execute(select(func.count(Finding.id)).filter(*base_filters))
+    total = int(total_res.scalar() or 0)
+    total_pages = max(1, (total + limit - 1) // limit) if total > 0 else 1
+
+    rows_res = await db.execute(
+        select(Finding)
+        .filter(*base_filters)
+        .order_by(Finding.extracted_at.asc(), Finding.id.asc())
+        .offset((page - 1) * limit)
+        .limit(limit)
+    )
+    items = [
+        {
+            "id": f.id,
+            "case_id": f.case_id,
+            "evidence_id": f.evidence_id,
+            "tool_name": f.tool_name,
+            "finding_type": f.finding_type,
+            "content": f.content,
+            "confidence": f.confidence,
+            "extracted_at": f.extracted_at.isoformat() if f.extracted_at else None,
+            "provenance": f.provenance or {},
+        }
+        for f in rows_res.scalars().all()
+    ]
+    return {
+        "case_id": case_id,
+        "finding_type": finding_type.strip().upper() if finding_type else "ALL",
+        "items": items,
+        "total": total,
+        "page": page,
+        "limit": limit,
+        "total_pages": total_pages,
+    }
+
+
+@router.get("/cases/{case_id}/supplemental-intelligence/summary")
+async def get_supplemental_intelligence_summary(
+    case_id: str,
+    current_user: Optional[User] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    GET /api/cases/{case_id}/supplemental-intelligence/summary
+    Compact read-only dashboard summary of supplemental M6B finding counts,
+    kept strictly separate from original timeline/graph/anomaly counts.
+    """
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    await AuthorizationService.get_authorized_case(db, case_id, current_user, require_investigator_ownership=False)
+
+    res = await db.execute(
+        select(Finding.finding_type, func.count(Finding.id))
+        .filter(Finding.case_id == case_id)
+        .group_by(Finding.finding_type)
+    )
+    all_counts = {row[0]: int(row[1]) for row in res.all()}
+    supp_counts = {ft: all_counts.get(ft, 0) for ft in SUPPLEMENTAL_FINDING_TYPES}
+    runs_res = await db.execute(select(func.count(InvestigationRun.id)).filter(InvestigationRun.case_id == case_id))
+    runs_count = int(runs_res.scalar() or 0)
+
+    return {
+        "case_id": case_id,
+        "investigation_runs_count": runs_count,
+        "has_supplemental_intelligence": sum(supp_counts.values()) > 0,
+        "supplemental_total": sum(supp_counts.values()),
+        "supplemental_counts": supp_counts,
+        "all_finding_counts": all_counts,
+        "note": "Read-only summary; historical AI hypotheses remain PARTIALLY_SUPPORTED and no live LLM calls occur.",
     }

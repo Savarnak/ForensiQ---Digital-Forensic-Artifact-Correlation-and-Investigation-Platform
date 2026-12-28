@@ -55,6 +55,49 @@ class ForensicRelationshipType:
     OBSERVED_IN = "OBSERVED_IN"
     DERIVED_FROM = "DERIVED_FROM"
 
+    # 8. Windows Forensic Relationships (Phase 5)
+    SHORTCUT_REFERENCES_FILE = "SHORTCUT_REFERENCES_FILE"
+    SHORTCUT_REFERENCES_VOLUME = "SHORTCUT_REFERENCES_VOLUME"
+    SHARED_VOLUME_REFERENCE = "SHARED_VOLUME_REFERENCE"
+    BROWSER_RECORD_REFERENCES_URL = "BROWSER_RECORD_REFERENCES_URL"
+    URL_BELONGS_TO_DOMAIN = "URL_BELONGS_TO_DOMAIN"
+    COOKIE_ASSOCIATED_WITH_DOMAIN = "COOKIE_ASSOCIATED_WITH_DOMAIN"
+    REGISTRY_VALUE_REFERENCES_URL = "REGISTRY_VALUE_REFERENCES_URL"
+    REGISTRY_KEY_CONTAINS_VALUE = "REGISTRY_KEY_CONTAINS_VALUE"
+    IRC_MESSAGE_HAS_NICKNAME = "IRC_MESSAGE_HAS_NICKNAME"
+    IRC_MESSAGE_IN_CHANNEL = "IRC_MESSAGE_IN_CHANNEL"
+    IRC_NICKNAME_CHANGED_TO = "IRC_NICKNAME_CHANGED_TO"
+    PACKET_BELONGS_TO_CONVERSATION = "PACKET_BELONGS_TO_CONVERSATION"
+    CONVERSATION_USES_ENDPOINT = "CONVERSATION_USES_ENDPOINT"
+    DBX_MESSAGE_IN_STORE = "DBX_MESSAGE_IN_STORE"
+    MESSAGE_REFERENCES_MESSAGE = "MESSAGE_REFERENCES_MESSAGE"
+    CONFIG_REFERENCES_URL = "CONFIG_REFERENCES_URL"
+    CONFIG_REFERENCES_PATH = "CONFIG_REFERENCES_PATH"
+    CROSS_ARTIFACT_FILE_REFERENCE = "CROSS_ARTIFACT_FILE_REFERENCE"
+    CROSS_ARTIFACT_DOMAIN_REFERENCE = "CROSS_ARTIFACT_DOMAIN_REFERENCE"
+
+
+class WindowsEntityType:
+    """Standardized entity types for Windows forensic knowledge graphs."""
+    USER_ACCOUNT = "USER_ACCOUNT"
+    DEVICE = "DEVICE"
+    STORAGE_VOLUME = "STORAGE_VOLUME"
+    FILE = "FILE"
+    DIRECTORY = "DIRECTORY"
+    APPLICATION = "APPLICATION"
+    REGISTRY_KEY = "REGISTRY_KEY"
+    DOMAIN = "DOMAIN"
+    URL = "URL"
+    IP_ADDRESS = "IP_ADDRESS"
+    NETWORK_ENDPOINT = "NETWORK_ENDPOINT"
+    IRC_NICKNAME = "IRC_NICKNAME"
+    IRC_CHANNEL = "IRC_CHANNEL"
+    EMAIL_ADDRESS = "EMAIL_ADDRESS"
+    MESSAGE = "MESSAGE"
+    NEWSGROUP = "NEWSGROUP"
+    NETWORK_CONVERSATION = "NETWORK_CONVERSATION"
+    UNKNOWN_ENTITY = "UNKNOWN_ENTITY"
+
 
 class TypedForensicRelationship(BaseModel):
     """
@@ -130,7 +173,27 @@ class ForensicRelationshipValidator:
         ForensicRelationshipType.RECORDED_KERNEL_EVENT,
         ForensicRelationshipType.EXTRACTED_FROM,
         ForensicRelationshipType.OBSERVED_IN,
-        ForensicRelationshipType.DERIVED_FROM
+        ForensicRelationshipType.DERIVED_FROM,
+        # Windows Forensic Relationship Types (Phase 5)
+        ForensicRelationshipType.SHORTCUT_REFERENCES_FILE,
+        ForensicRelationshipType.SHORTCUT_REFERENCES_VOLUME,
+        ForensicRelationshipType.SHARED_VOLUME_REFERENCE,
+        ForensicRelationshipType.BROWSER_RECORD_REFERENCES_URL,
+        ForensicRelationshipType.URL_BELONGS_TO_DOMAIN,
+        ForensicRelationshipType.COOKIE_ASSOCIATED_WITH_DOMAIN,
+        ForensicRelationshipType.REGISTRY_VALUE_REFERENCES_URL,
+        ForensicRelationshipType.REGISTRY_KEY_CONTAINS_VALUE,
+        ForensicRelationshipType.IRC_MESSAGE_HAS_NICKNAME,
+        ForensicRelationshipType.IRC_MESSAGE_IN_CHANNEL,
+        ForensicRelationshipType.IRC_NICKNAME_CHANGED_TO,
+        ForensicRelationshipType.PACKET_BELONGS_TO_CONVERSATION,
+        ForensicRelationshipType.CONVERSATION_USES_ENDPOINT,
+        ForensicRelationshipType.DBX_MESSAGE_IN_STORE,
+        ForensicRelationshipType.MESSAGE_REFERENCES_MESSAGE,
+        ForensicRelationshipType.CONFIG_REFERENCES_URL,
+        ForensicRelationshipType.CONFIG_REFERENCES_PATH,
+        ForensicRelationshipType.CROSS_ARTIFACT_FILE_REFERENCE,
+        ForensicRelationshipType.CROSS_ARTIFACT_DOMAIN_REFERENCE,
     }
 
     @classmethod
@@ -220,5 +283,14 @@ class ForensicRelationshipValidator:
         if rtype in (ForensicRelationshipType.TARGETED_REMOTE_HOST, ForensicRelationshipType.CORRELATED_EXECUTION):
             if rel.classification != "INFERRED":
                 return False, f"{rtype} must be classified as INFERRED dual-source correlation"
+
+        # Windows inferred cross-artifact correlations MUST be marked INFERRED with rationale
+        if rtype in (
+            ForensicRelationshipType.SHARED_VOLUME_REFERENCE,
+            ForensicRelationshipType.CROSS_ARTIFACT_FILE_REFERENCE,
+            ForensicRelationshipType.CROSS_ARTIFACT_DOMAIN_REFERENCE,
+        ):
+            if rel.classification != "INFERRED":
+                return False, f"{rtype} must be classified as INFERRED cross-artifact correlation"
 
         return True, None

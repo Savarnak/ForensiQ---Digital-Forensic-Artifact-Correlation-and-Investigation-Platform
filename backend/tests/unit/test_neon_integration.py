@@ -206,11 +206,11 @@ async def test_s3_upload_download_cache_integrity_and_error_cases(tmp_path, monk
         await engine.dispose()
 
 
-def test_case003_upload_manifest_to_s3_idempotency():
-    if not SOURCE_DB.exists():
-        pytest.skip("Local argus_local.db not present")
+def test_case003_upload_manifest_to_s3_idempotency(tmp_path):
+    from tests.unit._case003_synthetic_fixture import build_synthetic_case003_sqlite
+    synth_db = build_synthetic_case003_sqlite(tmp_path)
 
-    bundle = export_case_bundle(source_db_path=str(SOURCE_DB), case_id=CASE_003_ID)
+    bundle = export_case_bundle(source_db_path=str(synth_db), case_id=CASE_003_ID)
     manifest = bundle["evidence_manifest"]
     assert len(manifest) == 36
 

@@ -83,10 +83,13 @@ async def run_investigation(
     await db.flush()
     run_id = investigation_run_db.id
 
-    # 4. Construct Initial CaseState
+    # 4. Construct Initial CaseState with explicit case_profile
+    from app.services.lead_service import LeadService
+    resolved_profile = LeadService.get_case_profile(case_obj, ev_list)
     initial_state = CaseState(
         case_id=case_obj.id,
         case_number=case_obj.case_number,
+        case_profile=resolved_profile,
         investigation_goal=case_obj.title or "Identify relationships between accounts, devices, locations and events",
         evidence_items=ev_list
     )
@@ -308,6 +311,9 @@ async def run_investigation(
 
     return {
         "status": "success",
+        "case_profile": case_profile,
+        "llm_used": False if is_windows_case else None,
+        "anomalies_count": reported_anomalies_count,
         "investigation_run": {
             "id": run_id,
             "case_id": case_id,
@@ -407,13 +413,21 @@ async def get_orchestrator_results(
     # 6. Reconstruct Graph & Timeline correlations from findings/evidence
     ev_res = await db.execute(select(Evidence).filter(Evidence.case_id == case_id))
     ev_list = [
-        {"id": e.id, "file_name": e.file_name, "file_path": e.file_path, "file_type": e.file_type, "hash_sha256": e.hash_sha256}
+        {
+            "id": e.id,
+            "file_name": e.file_name,
+            "file_path": e.file_path,
+            "file_type": e.file_type,
+            "hash_sha256": e.hash_sha256,
+            "extracted_metadata": e.extracted_metadata,
+        }
         for e in ev_res.scalars().all()
     ]
 
     from app.correlation.fusion_service import IntelligenceFusionService
     from app.correlation.forensic_relationship_engine import ForensicRelationshipCorrelationEngine
     from app.evidence.timeline_engine import TimelineEngine
+    from app.parsers.dispatcher import CASE_PROFILE_WINDOWS_004
     import os
 
     synthetic_dir = (
@@ -422,7 +436,9 @@ async def get_orchestrator_results(
         else None
     )
 
+    case_profile = LeadService.get_case_profile(case_obj, ev_list)
     is_linux_case = LeadService.is_linux_forensic_case(case_obj, ev_list)
+    is_windows_case = (case_profile == CASE_PROFILE_WINDOWS_004)
 
     # Safe visual capping for initial graph view to prevent browser lockup on large datasets
     MAX_GRAPH_NODES = 250
@@ -524,14 +540,35 @@ async def get_orchestrator_results(
 
             graph_edges = [
                 {
+                    "id": r.id,
                     "source": ent_id_to_ident.get(r.source_entity_id, r.source_entity_id),
                     "target": ent_id_to_ident.get(r.target_entity_id, r.target_entity_id),
                     "relationship": r.relationship_type,
+                    "relationship_type": r.relationship_type,
                     "confidence": r.confidence,
-                    "supporting_evidence": r.properties.get("supporting_evidence", [])
+                    "classification": (r.properties or {}).get("classification") or "OBSERVED",
+                    "category": (r.properties or {}).get("category"),
+                    "evidence_source": (r.properties or {}).get("evidence_source") or (r.properties or {}).get("source_artifact"),
+                    "source_artifact": (r.properties or {}).get("source_artifact"),
+                    "source_line_reference": (r.properties or {}).get("source_line_reference"),
+                    "timestamp": (r.properties or {}).get("timestamp"),
+                    "timestamp_raw": (r.properties or {}).get("timestamp_raw"),
+                    "confidence_level": (r.properties or {}).get("confidence_level"),
+                    "description": (r.properties or {}).get("description"),
+                    "derivation_method": (r.properties or {}).get("derivation_method"),
+                    "verification_status": (r.properties or {}).get("verification_status"),
+                    "supporting_evidence": (r.properties or {}).get("supporting_evidence", []),
+                    "supporting_evidence_ids": (r.properties or {}).get("supporting_evidence_ids", []),
+                    "properties": r.properties or {},
                 }
                 for r in sampled_relationships
             ]
+        elif is_windows_case:
+            # Never fall back to synthetic IntelligenceFusionService or Linux engine for Windows Case 004
+            graph_nodes = []
+            graph_edges = []
+            total_entities_count = 0
+            total_relationships_count = 0
         else:
             nodes = IntelligenceFusionService.resolve_entities(raw_findings, ev_list)
             fusion_results = IntelligenceFusionService.detect_relationships_and_correlations(raw_findings, ev_list, nodes)
@@ -553,7 +590,20 @@ async def get_orchestrator_results(
     from app.evidence.forensic_timeline_engine import ForensicTimelineEngine
 
     undated_timeline_events = []
-    if LeadService.is_linux_forensic_case(case_obj, ev_list):
+    if is_windows_case:
+        win_tl_res = await db.execute(
+            select(Finding).filter(Finding.case_id == case_id, Finding.finding_type == "WINDOWS_TIMELINE_EVENT")
+        )
+        dated_tl = []
+        for f in win_tl_res.scalars().all():
+            item = dict(f.content) if isinstance(f.content, dict) else {}
+            if item.get("event_timestamp"):
+                dated_tl.append(item)
+            else:
+                undated_timeline_events.append(item)
+        dated_tl.sort(key=lambda x: str(x.get("event_timestamp") or ""))
+        timeline_results = {"timeline": dated_tl}
+    elif LeadService.is_linux_forensic_case(case_obj, ev_list):
         recon_tl = ForensicTimelineEngine.reconstruct_from_artifacts(ev_list, case_id=case_id)
         dated_tl = [
             {
@@ -595,7 +645,25 @@ async def get_orchestrator_results(
     task_tools = set(t.get("tool_name") for t in tasks_data)
     task_count = len(tasks_data)
 
-    agent_telemetry_data = [
+    # For Windows Case 004, compute exact persisted anomaly count from Finding records
+    if is_windows_case:
+        win_anom_count = sum(
+            1 for f in raw_findings if f.get("finding_type") == "WINDOWS_ANOMALY"
+        )
+        if win_anom_count > reported_anomalies_count:
+            reported_anomalies_count = win_anom_count
+    # Use persisted InvestigationTask telemetry for Windows runs when present
+    if is_windows_case and tasks_data:
+        agent_telemetry_data = [
+            {
+                **(t["result"] if isinstance(t.get("result"), dict) else {}),
+                "agent_name": (t["result"].get("agent_name") if isinstance(t.get("result"), dict) else None) or t.get("tool_name"),
+                "status": (t["result"].get("status") if isinstance(t.get("result"), dict) else None) or t.get("status"),
+            }
+            for t in tasks_data
+        ]
+    else:
+        agent_telemetry_data = [
         {
             "agent_name": "PlannerAgent",
             "status": "COMPLETED" if task_count > 0 else "SKIPPED",
@@ -649,8 +717,8 @@ async def get_orchestrator_results(
             "anomalies_count": reported_anomalies_count,
             "gaps_count": reported_gaps_count,
             "contradictions_count": reported_contradictions_count,
-            "records_produced": reported_contradictions_count,
-            "records_produced_meaning": "evidence_contradictions",
+            "records_produced": reported_anomalies_count if is_windows_case else reported_contradictions_count,
+            "records_produced_meaning": "detected_anomalies" if is_windows_case else "evidence_contradictions",
             "output_summary": (
                 f"Detected {reported_anomalies_count} forensic anomalies, {reported_gaps_count} evidence gaps, and "
                 f"{reported_contradictions_count} timestamp contradictions; executed dynamic replanning evaluation."
@@ -667,6 +735,9 @@ async def get_orchestrator_results(
 
     return {
         "status": "success",
+        "case_profile": case_profile,
+        "llm_used": False if is_windows_case else None,
+        "anomalies_count": reported_anomalies_count,
         "investigation_run": {
             "id": latest_run.id,
             "case_id": case_id,

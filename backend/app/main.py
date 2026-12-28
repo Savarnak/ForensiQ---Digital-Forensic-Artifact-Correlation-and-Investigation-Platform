@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from contextlib import asynccontextmanager
 
 from app.core.config import settings
@@ -54,6 +55,7 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=allowed_headers,
 )
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 # Mount API routers on /api and /api/v1 for full route compatibility
 app.include_router(api_router, prefix="/api")

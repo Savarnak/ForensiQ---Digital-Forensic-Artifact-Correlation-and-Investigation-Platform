@@ -6,6 +6,7 @@ import uuid
 import shutil
 import hashlib
 import stat
+import tempfile
 from typing import List, Optional, Tuple, Dict, Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -114,6 +115,69 @@ class EvidenceService:
         return (settings.EVIDENCE_STORAGE_BACKEND or "local").strip().lower() == "s3"
 
     @staticmethod
+    def build_case_scoped_object_key(
+        case_id: str,
+        file_id: str,
+        filename: str,
+        category: str = "evidence",
+    ) -> str:
+        """Builds a validated, case-isolated S3 object key under cases/{case_id}/{category}/."""
+        cid = str(case_id or "").strip()
+        fid = str(file_id or "").strip()
+        cat = re.sub(r"[^a-zA-Z0-9_-]", "", str(category or "evidence").strip().lower()) or "evidence"
+        if not cid or "/" in cid or "\\" in cid or ".." in cid:
+            raise ValueError(f"Invalid case_id for S3 object key: '{case_id}'")
+        if not fid or "/" in fid or "\\" in fid or ".." in fid:
+            raise ValueError(f"Invalid file_id for S3 object key: '{file_id}'")
+        clean_name = EvidenceService.sanitize_filename(filename)
+        return f"cases/{cid}/{cat}/{fid}_{clean_name}"
+
+    @staticmethod
+    def validate_object_key_ownership(object_key: str, case_id: Optional[str] = None) -> bool:
+        """
+        Validates that an S3 object key has no path traversal or empty segments,
+        and (when case_id is given) strictly belongs to cases/{case_id}/...
+        """
+        raw = str(object_key or "").strip()
+        if not raw or "\\" in raw or raw.startswith("/") or "\x00" in raw:
+            return False
+        parts = raw.split("/")
+        if any(p in ("", ".", "..") for p in parts):
+            return False
+        if case_id is not None:
+            expected_cid = str(case_id).strip()
+            if not expected_cid or len(parts) < 4:
+                return False
+            if parts[0] != "cases" or parts[1] != expected_cid:
+                logger.warning(
+                    f"Security rejection: S3 object key '{raw}' does not belong to case '{expected_cid}'."
+                )
+                return False
+        return True
+
+    @staticmethod
+    def is_metadata_only_evidence(ev_or_path: Any) -> bool:
+        """Returns True if an evidence record or path represents metadata-only non-uploaded storage."""
+        if isinstance(ev_or_path, str):
+            return ev_or_path.strip().lower().startswith("metadata-only://")
+        if isinstance(ev_or_path, dict):
+            fpath = str(ev_or_path.get("file_path") or ev_or_path.get("source_path") or "").strip().lower()
+            if fpath.startswith("metadata-only://"):
+                return True
+            meta = ev_or_path.get("extracted_metadata") if isinstance(ev_or_path.get("extracted_metadata"), dict) else {}
+            if meta.get("storage_tier") == "METADATA_ONLY":
+                return True
+            if meta.get("upload_eligible") is False:
+                return True
+        return False
+
+    @staticmethod
+    def is_s3_object_key(path_value: Optional[str]) -> bool:
+        """Returns True if path_value matches the repository's case-scoped S3 key convention."""
+        s = str(path_value or "").strip()
+        return s.startswith("cases/") and EvidenceService.validate_object_key_ownership(s)
+
+    @staticmethod
     def _get_s3_client():
         import boto3
         from botocore.config import Config
@@ -141,12 +205,24 @@ class EvidenceService:
             return False
         if evidence_id and "_" in basename:
             prefix, remainder = basename.split("_", 1)
-            if len(prefix) == 36 and prefix != evidence_id:
-                logger.warning(f"Security rejection: Evidence ID '{evidence_id}' mismatch with path prefix '{prefix}'.")
-                return False
-            if expected_filename and remainder.lower() != expected_filename.strip().lower():
-                logger.warning(f"Security rejection: Filename mismatch '{remainder}' != '{expected_filename}'.")
-                return False
+            # Only treat basename as "{uuid}_{filename}" when prefix is a 36-char UUID-like token
+            if len(prefix) == 36:
+                if prefix != evidence_id:
+                    logger.warning(f"Security rejection: Evidence ID '{evidence_id}' mismatch with path prefix '{prefix}'.")
+                    return False
+                if expected_filename:
+                    exp_low = expected_filename.strip().lower()
+                    clean_exp = EvidenceService.sanitize_filename(expected_filename).lower()
+                    if remainder.lower() not in (exp_low, clean_exp):
+                        logger.warning(f"Security rejection: Filename mismatch '{remainder}' != '{expected_filename}'.")
+                        return False
+                return True
+            if expected_filename:
+                exp_low = expected_filename.strip().lower()
+                clean_exp = EvidenceService.sanitize_filename(expected_filename).lower()
+                if basename.lower() not in (exp_low, clean_exp):
+                    logger.warning(f"Security rejection: Filename mismatch '{basename}' != '{expected_filename}'.")
+                    return False
         elif expected_filename and basename.lower() != expected_filename.strip().lower():
             clean_exp = EvidenceService.sanitize_filename(expected_filename).lower()
             if not (basename.lower() == clean_exp or basename.lower().endswith("_" + clean_exp)):
@@ -159,15 +235,27 @@ class EvidenceService:
         expected_sha256: Optional[str] = None,
         evidence_id: Optional[str] = None,
         expected_filename: Optional[str] = None,
+        case_id: Optional[str] = None,
+        chunk_size: int = 65536,
     ) -> Tuple[Optional[str], Dict[str, Any]]:
         """
-        Downloads an S3 object to local EVIDENCE_CACHE_PATH and independently verifies SHA-256.
-        Never substitutes another file on 404/403 or hash mismatch.
+        Streams an S3 object in bounded chunks into a temporary file inside EVIDENCE_CACHE_PATH,
+        computes SHA-256 incrementally, verifies expected integrity, and atomically promotes
+        the verified file via os.replace(). Removes incomplete or mismatched temp files safely.
+        Never substitutes another file on 404/403, ownership mismatch, or hash mismatch.
         """
         normalized_key = str(object_key or "").replace("\\", "/").lstrip("/")
         parts = [p for p in normalized_key.split("/") if p]
         if not parts or ".." in parts:
             return None, {"status": "MISSING_OR_UNSAFE", "resolved_path": None}
+
+        if case_id is not None and not EvidenceService.validate_object_key_ownership(normalized_key, case_id):
+            return None, {
+                "status": "CROSS_CASE_OR_UNSAFE_KEY",
+                "resolved_path": None,
+                "case_id": case_id,
+                "object_key": normalized_key,
+            }
 
         basename = parts[-1]
         if not EvidenceService._validate_identity_match(basename, expected_filename, evidence_id):
@@ -179,39 +267,100 @@ class EvidenceService:
         if not (cached_path.startswith(cache_base + os.sep) or cached_path == cache_base):
             return None, {"status": "MISSING_OR_UNSAFE", "resolved_path": None}
 
+        exp_sha_norm = str(expected_sha256).strip().lower() if expected_sha256 else None
         if os.path.isfile(cached_path):
-            disk_hash = EvidenceService.calculate_file_sha256(cached_path)
-            if not expected_sha256 or disk_hash == expected_sha256:
-                return cached_path, {"status": "OK", "resolved_path": cached_path, "cache_hit": True}
+            disk_hash = EvidenceService.calculate_file_sha256(cached_path).lower()
+            if not exp_sha_norm or disk_hash == exp_sha_norm:
+                return cached_path, {
+                    "status": "OK",
+                    "resolved_path": cached_path,
+                    "cache_hit": True,
+                    "disk_sha256": disk_hash,
+                    "size_bytes": os.path.getsize(cached_path),
+                    "hash_verified": bool(exp_sha_norm),
+                }
             EvidenceService.safe_remove_file(cached_path)
 
-        os.makedirs(os.path.dirname(cached_path), exist_ok=True)
+        target_dir = os.path.dirname(cached_path)
+        os.makedirs(target_dir, exist_ok=True)
+        tmp_path: Optional[str] = None
+        bytes_written = 0
+        hasher = hashlib.sha256()
+        eff_chunk = max(4096, int(chunk_size or 65536))
+
         try:
             s3 = EvidenceService._get_s3_client()
             resp = s3.get_object(Bucket=settings.S3_BUCKET_NAME, Key=normalized_key)
-            body = resp["Body"].read()
+            body = resp["Body"]
+
+            fd, tmp_path = tempfile.mkstemp(prefix=".part_", suffix=".tmp", dir=target_dir)
+            with os.fdopen(fd, "wb") as tmp_f:
+                if hasattr(body, "iter_chunks"):
+                    for chunk in body.iter_chunks(chunk_size=eff_chunk):
+                        if not chunk:
+                            continue
+                        tmp_f.write(chunk)
+                        hasher.update(chunk)
+                        bytes_written += len(chunk)
+                else:
+                    try:
+                        while True:
+                            chunk = body.read(eff_chunk)
+                            if not chunk:
+                                break
+                            tmp_f.write(chunk)
+                            hasher.update(chunk)
+                            bytes_written += len(chunk)
+                    except TypeError:
+                        # Backward compatibility for simple mock bodies implementing read(self) -> bytes
+                        chunk = body.read()
+                        if chunk:
+                            tmp_f.write(chunk)
+                            hasher.update(chunk)
+                            bytes_written += len(chunk)
+                tmp_f.flush()
+            if hasattr(body, "close"):
+                try:
+                    body.close()
+                except Exception:
+                    pass
         except Exception as err:
-            logger.warning(f"S3 object retrieval failed for '{normalized_key}': {err}")
+            if tmp_path:
+                EvidenceService.safe_remove_file(tmp_path)
+            logger.warning(f"S3 streaming retrieval failed for '{normalized_key}': {err}")
             return None, {"status": "MISSING_OR_UNSAFE", "resolved_path": None, "error": str(err)}
 
-        with open(cached_path, "wb") as f:
-            f.write(body)
-
-        disk_hash = EvidenceService.calculate_file_sha256(cached_path)
-        if expected_sha256 and disk_hash != expected_sha256:
-            EvidenceService.safe_remove_file(cached_path)
+        disk_hash = hasher.hexdigest().lower()
+        if exp_sha_norm and disk_hash != exp_sha_norm:
+            if tmp_path:
+                EvidenceService.safe_remove_file(tmp_path)
             logger.error(
                 f"INTEGRITY ALERT: S3 object '{normalized_key}' hash mismatch! "
-                f"Expected {expected_sha256}, got {disk_hash}."
+                f"Expected {exp_sha_norm}, got {disk_hash}."
             )
             return None, {
                 "status": "HASH_MISMATCH",
                 "resolved_path": None,
-                "expected_sha256": expected_sha256,
+                "expected_sha256": exp_sha_norm,
                 "disk_sha256": disk_hash,
             }
 
-        return cached_path, {"status": "OK", "resolved_path": cached_path, "cache_hit": False}
+        try:
+            os.replace(tmp_path, cached_path)
+        except OSError as err:
+            if tmp_path:
+                EvidenceService.safe_remove_file(tmp_path)
+            logger.error(f"Failed atomic cache promotion for '{normalized_key}': {err}")
+            return None, {"status": "CACHE_WRITE_ERROR", "resolved_path": None, "error": str(err)}
+
+        return cached_path, {
+            "status": "OK",
+            "resolved_path": cached_path,
+            "cache_hit": False,
+            "disk_sha256": disk_hash,
+            "size_bytes": bytes_written,
+            "hash_verified": bool(exp_sha_norm),
+        }
 
     @staticmethod
     def resolve_accessible_path(
@@ -270,6 +419,9 @@ class EvidenceService:
         if cached and not (allow_placeholder_name_fallback and fname and cached == fname):
             return cached, {"status": "CACHED"}
 
+        if EvidenceService.is_metadata_only_evidence(ev):
+            return None, {"status": "METADATA_ONLY_NOT_UPLOADED", "resolved_path": None}
+
         fpath = ev.get("file_path") or ""
         if not fpath:
             return None, {"status": "NO_PATH"}
@@ -306,6 +458,214 @@ class EvidenceService:
         except Exception as err:
             logger.warning(f"Failed to read evidence file '{resolved}': {err}")
             return None, {"status": "READ_ERROR", "error": str(err)}
+
+    @staticmethod
+    def resolve_local_binary_path(
+        file_path: str,
+        expected_filename: Optional[str] = None,
+        evidence_id: Optional[str] = None,
+        allowed_roots: Optional[List[str]] = None,
+    ) -> Tuple[Optional[str], Dict[str, Any]]:
+        """
+        Resolves a local forensic binary file path strictly read-only without calling S3.
+        Enforces path traversal rejection, optional allowed-root confinement, and identity checks.
+        """
+        if not file_path:
+            return None, {"status": "NO_PATH", "resolved_path": None}
+
+        normalized = str(file_path).replace("\\", "/")
+        parts = [p for p in normalized.split("/") if p]
+        if ".." in parts:
+            logger.warning(f"Security rejection: Path traversal segment detected in local binary path '{file_path}'.")
+            return None, {"status": "UNSAFE_PATH", "resolved_path": None}
+
+        candidate = os.path.abspath(file_path)
+        if allowed_roots:
+            abs_roots = [os.path.abspath(r) for r in allowed_roots]
+            in_root = any(
+                candidate == root or candidate.startswith(root + os.sep)
+                for root in abs_roots
+            )
+            if not in_root:
+                logger.warning(f"Security rejection: Local binary path '{candidate}' outside allowed roots.")
+                return None, {"status": "UNSAFE_PATH", "resolved_path": None}
+
+        if not os.path.isfile(candidate):
+            # Fallback strictly within local EVIDENCE_STORAGE_PATH (never S3)
+            basename = ntpath.basename(normalized)
+            if not EvidenceService._validate_identity_match(basename, expected_filename, evidence_id):
+                return None, {"status": "IDENTITY_MISMATCH", "resolved_path": None}
+            abs_base = os.path.abspath(settings.EVIDENCE_STORAGE_PATH)
+            storage_candidate = os.path.abspath(os.path.join(abs_base, basename))
+            if (storage_candidate.startswith(abs_base + os.sep) or storage_candidate == abs_base) and os.path.isfile(storage_candidate):
+                candidate = storage_candidate
+            else:
+                return None, {"status": "MISSING", "resolved_path": None}
+        else:
+            basename = os.path.basename(candidate)
+            if (expected_filename or evidence_id) and not EvidenceService._validate_identity_match(
+                basename, expected_filename, evidence_id
+            ):
+                return None, {"status": "IDENTITY_MISMATCH", "resolved_path": None}
+
+        return candidate, {"status": "OK", "resolved_path": candidate}
+
+    @staticmethod
+    def read_binary_artifact(
+        ev: Dict[str, Any],
+        max_bytes: int = 16 * 1024 * 1024,
+        allowed_roots: Optional[List[str]] = None,
+    ) -> Tuple[Optional[bytes], Dict[str, Any]]:
+        """
+        Minimal binary-safe, read-only local evidence reader with SHA-256 verification
+        and bounded memory enforcement. Does NOT modify or invoke S3 retrieval.
+        """
+        fpath = ev.get("file_path") or ev.get("source_path") or ""
+        fname = ev.get("file_name") or ev.get("filename")
+        ev_id = ev.get("id") or ev.get("evidence_id")
+        expected_hash = ev.get("hash_sha256") or ev.get("sha256")
+
+        resolved, meta = EvidenceService.resolve_local_binary_path(
+            fpath,
+            expected_filename=fname,
+            evidence_id=ev_id,
+            allowed_roots=allowed_roots,
+        )
+        if not resolved:
+            return None, meta
+
+        try:
+            file_size = os.path.getsize(resolved)
+        except OSError as err:
+            return None, {"status": "READ_ERROR", "resolved_path": resolved, "error": str(err)}
+
+        if file_size > max_bytes:
+            return None, {
+                "status": "TOO_LARGE_FOR_MEMORY_READ",
+                "resolved_path": resolved,
+                "size_bytes": file_size,
+                "max_bytes": max_bytes,
+            }
+
+        try:
+            disk_hash = EvidenceService.calculate_file_sha256(resolved)
+            if expected_hash and disk_hash.lower() != str(expected_hash).lower():
+                logger.error(
+                    f"INTEGRITY ALERT: Binary evidence {ev_id or fname} hash mismatch! "
+                    f"Expected {expected_hash}, got {disk_hash}."
+                )
+                return None, {
+                    "status": "HASH_MISMATCH",
+                    "resolved_path": resolved,
+                    "expected_sha256": expected_hash,
+                    "disk_sha256": disk_hash,
+                }
+            with open(resolved, "rb") as f:
+                data = f.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                return None, {
+                    "status": "TOO_LARGE_FOR_MEMORY_READ",
+                    "resolved_path": resolved,
+                    "max_bytes": max_bytes,
+                }
+            return data, {
+                "status": "OK",
+                "resolved_path": resolved,
+                "size_bytes": len(data),
+                "disk_sha256": disk_hash,
+                "hash_verified": bool(expected_hash),
+            }
+        except OSError as err:
+            logger.warning(f"Failed to read binary evidence file '{resolved}': {err}")
+            return None, {"status": "READ_ERROR", "resolved_path": resolved, "error": str(err)}
+
+    @staticmethod
+    def open_s3_binary_verified(
+        ev: Dict[str, Any],
+        case_id: Optional[str] = None,
+    ) -> Tuple[Optional[str], Dict[str, Any]]:
+        """
+        Streams a case-scoped S3 binary artifact into EVIDENCE_CACHE_PATH with incremental
+        SHA-256 verification and atomic cache promotion. Rejects cross-case object keys.
+        """
+        if EvidenceService.is_metadata_only_evidence(ev):
+            return None, {"status": "METADATA_ONLY_NOT_UPLOADED", "resolved_path": None}
+
+        object_key = str(ev.get("object_key") or ev.get("file_path") or "").strip()
+        ev_case_id = case_id or ev.get("case_id")
+        if not object_key:
+            return None, {"status": "NO_PATH", "resolved_path": None}
+        if not EvidenceService.validate_object_key_ownership(object_key, ev_case_id):
+            return None, {
+                "status": "CROSS_CASE_OR_UNSAFE_KEY",
+                "resolved_path": None,
+                "case_id": ev_case_id,
+                "object_key": object_key,
+            }
+        return EvidenceService.download_s3_object_to_cache(
+            object_key=object_key,
+            expected_sha256=ev.get("hash_sha256") or ev.get("sha256"),
+            evidence_id=ev.get("id") or ev.get("evidence_id"),
+            expected_filename=ev.get("file_name") or ev.get("filename"),
+            case_id=ev_case_id,
+        )
+
+    @staticmethod
+    def open_binary_artifact_verified(
+        ev: Dict[str, Any],
+        allowed_roots: Optional[List[str]] = None,
+        allow_s3: bool = False,
+        case_id: Optional[str] = None,
+    ) -> Tuple[Optional[str], Dict[str, Any]]:
+        """
+        Validates local binary path (or case-scoped S3 object when allow_s3=True) and
+        streaming SHA-256 without loading the file into RAM.
+        Returns (resolved_path, metadata) so streaming parsers (e.g., PCAP) can open 'rb' safely.
+        """
+        fpath = ev.get("file_path") or ev.get("source_path") or ""
+        fname = ev.get("file_name") or ev.get("filename")
+        ev_id = ev.get("id") or ev.get("evidence_id")
+        expected_hash = ev.get("hash_sha256") or ev.get("sha256")
+
+        if allow_s3 and EvidenceService.is_s3_object_key(fpath) and not os.path.isfile(fpath):
+            return EvidenceService.open_s3_binary_verified(ev, case_id=case_id)
+
+        resolved, meta = EvidenceService.resolve_local_binary_path(
+            fpath,
+            expected_filename=fname,
+            evidence_id=ev_id,
+            allowed_roots=allowed_roots,
+        )
+        if not resolved:
+            if allow_s3 and EvidenceService._is_s3_backend() and EvidenceService.is_s3_object_key(fpath):
+                return EvidenceService.open_s3_binary_verified(ev, case_id=case_id)
+            return None, meta
+
+        try:
+            file_size = os.path.getsize(resolved)
+            disk_hash = EvidenceService.calculate_file_sha256(resolved)
+        except OSError as err:
+            return None, {"status": "READ_ERROR", "resolved_path": resolved, "error": str(err)}
+
+        if expected_hash and disk_hash.lower() != str(expected_hash).lower():
+            logger.error(
+                f"INTEGRITY ALERT: Binary evidence {ev_id or fname} hash mismatch! "
+                f"Expected {expected_hash}, got {disk_hash}."
+            )
+            return None, {
+                "status": "HASH_MISMATCH",
+                "resolved_path": resolved,
+                "expected_sha256": expected_hash,
+                "disk_sha256": disk_hash,
+            }
+
+        return resolved, {
+            "status": "OK",
+            "resolved_path": resolved,
+            "size_bytes": file_size,
+            "disk_sha256": disk_hash,
+            "hash_verified": bool(expected_hash),
+        }
 
     @staticmethod
     def calculate_file_sha256(file_path: str) -> str:
@@ -437,7 +797,12 @@ class EvidenceService:
         # 6. Resolve Safe Destination Path & Persist Bytes (Local or S3 Object Storage)
         file_id = str(uuid.uuid4())
         if EvidenceService._is_s3_backend():
-            object_key = f"cases/{case_id}/evidence/{file_id}_{sanitized_filename}"
+            object_key = EvidenceService.build_case_scoped_object_key(
+                case_id=case_id,
+                file_id=file_id,
+                filename=sanitized_filename,
+                category="evidence",
+            )
             s3 = EvidenceService._get_s3_client()
             await asyncio.to_thread(
                 s3.put_object,

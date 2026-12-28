@@ -16,6 +16,7 @@ from httpx import AsyncClient, ASGITransport
 from app.main import app
 from app.core.database import init_db, AsyncSessionLocal
 from app.models.case import Case
+from app.models.evidence import Evidence
 from app.models.user import User, UserRole
 from app.core.security import PasswordSecurity
 from app.core.jwt import JWTService
@@ -24,7 +25,42 @@ from sqlalchemy import select
 CASE_003_ID = "f33a71b9-4ab2-4572-859f-8ac27ff7cd9a"
 
 
+async def ensure_isolated_case003_seeded():
+    """Seeds an isolated synthetic Case 003 benchmark (36 sanitized evidence rows) in the temp test DB."""
+    await init_db()
+    async with AsyncSessionLocal() as session:
+        existing = await session.get(Case, CASE_003_ID)
+        if not existing:
+            session.add(
+                Case(
+                    id=CASE_003_ID,
+                    case_number="CASE-2026-UBUNTU-BENCHMARK-003",
+                    title="Ubuntu Forensic Benchmark 003",
+                    case_profile="LINUX_BENCHMARK_003",
+                )
+            )
+            await session.flush()
+        ev_res = await session.execute(select(Evidence).where(Evidence.case_id == CASE_003_ID))
+        ev_count = len(ev_res.scalars().all())
+        if ev_count < 36:
+            for i in range(ev_count, 36):
+                session.add(
+                    Evidence(
+                        id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"forensiq:test:case003:ev:{i}")),
+                        case_id=CASE_003_ID,
+                        file_name=f"artifact_{i:02d}.log",
+                        file_path=f"cases/{CASE_003_ID}/evidence/artifact_{i:02d}.log",
+                        file_type="LOG",
+                        hash_sha256=f"{i:064x}",
+                        file_size_bytes="128",
+                        extracted_metadata={"original_relative_path": f"var/log/artifact_{i:02d}.log"},
+                    )
+                )
+        await session.commit()
+
+
 async def setup_test_actors():
+    await ensure_isolated_case003_seeded()
     async with AsyncSessionLocal() as session:
         unique = str(uuid.uuid4())[:8]
         # Investigator 1 (Owner of private case)

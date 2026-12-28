@@ -49,7 +49,11 @@ class PlannerAgent:
             except Exception as err:
                 logger.warning(f"[Planner Agent] LLM reasoning skipped or failed, using deterministic analysis: {err}")
 
-        log_msg = f"[Planner Agent] Goal Analyzed for Case {state.case_number}: '{state.investigation_goal}'"
+        state.llm_used = bool(llm_reasoning)
+        if not llm_reasoning:
+            logger.info("[Planner Agent] No LLM response available; using deterministic forensic planning.")
+
+        log_msg = f"[Planner Agent] Goal Analyzed for Case {state.case_number}: '{state.investigation_goal}' (LLM assisted: {state.llm_used})"
         logger.info(log_msg)
         state.execution_logs.append(log_msg)
         if llm_reasoning:
@@ -73,38 +77,86 @@ class PlannerAgent:
 
     @staticmethod
     async def plan_initial_tasks(state: CaseState) -> CaseState:
-        logger.info(f"[Planner Agent] Formulating task decomposition across {len(state.evidence_items)} evidence artifacts.")
+        from app.parsers.dispatcher import CASE_PROFILE_WINDOWS_004, resolve_case_profile
+        from app.parsers.windows.manager import WindowsArtifactParserManager
+
+        resolved_profile = resolve_case_profile(
+            case_id=state.case_id,
+            case_number=state.case_number,
+            explicit_profile=state.case_profile,
+            evidence_items=state.evidence_items,
+        )
+        state.case_profile = resolved_profile
+
+        logger.info(f"[Planner Agent] Formulating task decomposition for profile={resolved_profile} across {len(state.evidence_items)} evidence artifacts.")
         tasks: List[TaskStep] = list(state.tasks)
         existing_keys = set((t.tool_name, t.evidence_id, getattr(t, "task_type", "GENERAL")) for t in state.tasks)
         task_counter = len(tasks) + 1
+
+        def add_step(tool_name: str, desc: str, ev_id: Optional[str], fname: str, task_type: str = "GENERAL"):
+            nonlocal task_counter
+            key = (tool_name, ev_id, task_type)
+            if key not in existing_keys:
+                existing_keys.add(key)
+                tasks.append(TaskStep(
+                    task_id=f"TASK-{task_counter:03d}",
+                    task_type=task_type,
+                    tool_name=tool_name,
+                    objective=desc,
+                    evidence_id=ev_id,
+                    file_name=fname
+                ))
+                task_counter += 1
+
+        # Windows Case 004 explicit task planning — never dispatch text/OCR/Linux tools on binary artifacts!
+        if resolved_profile == CASE_PROFILE_WINDOWS_004:
+            supported_types = {
+                at
+                for info in WindowsArtifactParserManager.get_capabilities().values()
+                for at in info.get("artifact_types", [])
+            }
+            for ev in state.evidence_items:
+                det_type = str(ev.get("detected_type") or ev.get("file_type") or "").upper()
+                fname = ev.get("file_name", "evidence")
+                ev_id = ev.get("id") or ev.get("evidence_id")
+                is_auth = ev.get("is_authoritative_working_copy", True)
+                if not is_auth:
+                    continue
+                if det_type in supported_types:
+                    add_step(
+                        "WindowsArtifactParserTool",
+                        f"Parse Windows artifact '{fname}' ({det_type}) using signature-first binary-safe parser",
+                        ev_id,
+                        fname,
+                        task_type="WINDOWS_ARTIFACT_PARSING",
+                    )
+            new_count = len(tasks) - len(state.tasks)
+            state.tasks = tasks
+            log_msg = f"[Planner Agent] Profile={resolved_profile}: planned {new_count} Windows parser task(s) (Total: {len(tasks)})."
+            state.execution_logs.append(log_msg)
+            state.audit_events.append({
+                "event_type": "TASKS_PLANNED",
+                "actor": "AGENT_PLANNER",
+                "details": {
+                    "case_profile": resolved_profile,
+                    "planned_tasks_count": new_count,
+                    "total_tasks": len(tasks),
+                },
+            })
+            return state
 
         for ev in state.evidence_items:
             ftype = (ev.get("file_type") or "").upper()
             fname = ev.get("file_name", "evidence")
             ev_id = ev.get("id")
 
-            def add_step(tool_name: str, desc: str, task_type: str = "GENERAL"):
-                nonlocal task_counter
-                key = (tool_name, ev_id, task_type)
-                if key not in existing_keys:
-                    existing_keys.add(key)
-                    tasks.append(TaskStep(
-                        task_id=f"TASK-{task_counter:03d}",
-                        task_type=task_type,
-                        tool_name=tool_name,
-                        objective=desc,
-                        evidence_id=ev_id,
-                        file_name=fname
-                    ))
-                    task_counter += 1
-
             # Capabilities matched dynamically from registry
             for tool in tool_registry.find_by_capability("metadata_extraction"):
-                add_step(tool.name, f"Extract metadata and GPS coordinates from '{fname}'", task_type="METADATA_EXTRACTION")
+                add_step(tool.name, f"Extract metadata and GPS coordinates from '{fname}'", ev_id, fname, task_type="METADATA_EXTRACTION")
 
             if ftype in ["IMAGE", "DOCUMENT", "FILE"]:
                 for tool in (tool_registry.find_by_capability("ocr", input_type=ftype) or tool_registry.find_by_capability("ocr")):
-                    add_step(tool.name, f"Perform OCR text extraction on '{fname}'", task_type="OCR")
+                    add_step(tool.name, f"Perform OCR text extraction on '{fname}'", ev_id, fname, task_type="OCR")
 
             fname_l = fname.lower()
             is_binary_media = ftype in ("IMAGE", "AUDIO", "VIDEO", "DISK_IMAGE") or fname_l.endswith((
@@ -115,10 +167,10 @@ class PlannerAgent:
 
             if not is_binary_media:
                 for tool in tool_registry.find_by_capability("entity_extraction"):
-                    add_step(tool.name, f"Extract entities, handles and network identifiers from '{fname}'", task_type="ENTITY_EXTRACTION")
+                    add_step(tool.name, f"Extract entities, handles and network identifiers from '{fname}'", ev_id, fname, task_type="ENTITY_EXTRACTION")
 
                 for tool in (tool_registry.find_by_capability("evidence_search") or tool_registry.find_by_capability("vector_embedding")):
-                    add_step(tool.name, f"Index and search evidence vectors for '{fname}'", task_type="EVIDENCE_SEARCH")
+                    add_step(tool.name, f"Index and search evidence vectors for '{fname}'", ev_id, fname, task_type="EVIDENCE_SEARCH")
 
             # Timeline and Event Extraction dispatch for log, command history, and timeline artifacts
             is_timeline_artifact = (
@@ -129,9 +181,9 @@ class PlannerAgent:
                 tl_tools = tool_registry.find_by_capability("timeline_extraction")
                 if tl_tools:
                     for tool in tl_tools:
-                        add_step(tool.name, f"Reconstruct chronological event stream from '{fname}'", task_type="TIMELINE_RECONSTRUCTION")
+                        add_step(tool.name, f"Reconstruct chronological event stream from '{fname}'", ev_id, fname, task_type="TIMELINE_RECONSTRUCTION")
                 else:
-                    add_step("TimelineExtractor", f"Reconstruct chronological event stream from '{fname}'", task_type="TIMELINE_RECONSTRUCTION")
+                    add_step("TimelineExtractor", f"Reconstruct chronological event stream from '{fname}'", ev_id, fname, task_type="TIMELINE_RECONSTRUCTION")
 
         new_count = len(tasks) - len(state.tasks)
         timeline_tasks_count = sum(1 for t in tasks if t.task_type == "TIMELINE_RECONSTRUCTION")
@@ -180,11 +232,78 @@ class EvidenceAnalysisAgent:
 
             matched_evs = [
                 ev for ev in state.evidence_items
-                if (task.evidence_id and ev.get("id") == task.evidence_id) or
+                if (task.evidence_id and (ev.get("id") == task.evidence_id or ev.get("evidence_id") == task.evidence_id)) or
                    (task.file_name and ev.get("file_name") == task.file_name)
             ]
             if not matched_evs:
                 matched_evs = state.evidence_items[:1] if state.evidence_items else [{}]
+
+            # Binary-safe Windows parsing path (reuses cached bundle when present!)
+            if task.tool_name == "WindowsArtifactParserTool":
+                cached_by_ev = {
+                    a.get("evidence_id"): a
+                    for a in ((state.parsed_windows_bundle or {}).get("artifacts") or [])
+                }
+                for target_ev in matched_evs:
+                    ev_id = target_ev.get("id") or target_ev.get("evidence_id")
+                    cached_art = cached_by_ev.get(ev_id)
+                    if cached_art is not None:
+                        task.status = "COMPLETED"
+                        task.result = {
+                            "status": cached_art.get("status"),
+                            "artifact_type": cached_art.get("artifact_type"),
+                            "parser_name": cached_art.get("parser_name"),
+                            "records_extracted": len(cached_art.get("records") or []),
+                            "source": "parsed_windows_bundle_cache",
+                        }
+                        state.raw_findings.append({
+                            "tool_name": task.tool_name,
+                            "evidence_id": ev_id,
+                            "finding_type": cached_art.get("artifact_type", "WINDOWS_ARTIFACT"),
+                            "content": task.result,
+                            "provenance": {
+                                "source_evidence": target_ev.get("file_name"),
+                                "evidence_id": ev_id,
+                                "sha256": cached_art.get("expected_sha256"),
+                            },
+                        })
+                        continue
+
+                    input_data = ToolInputSchema(
+                        case_id=state.case_id,
+                        evidence_id=ev_id,
+                        file_path=target_ev.get("source_path") or target_ev.get("file_path"),
+                        parameters={
+                            "case_profile": state.case_profile or "WINDOWS_SCHARDT_004",
+                            "file_name": target_ev.get("file_name"),
+                            "source_path": target_ev.get("relative_path") or target_ev.get("file_name"),
+                            "expected_sha256": target_ev.get("sha256") or target_ev.get("hash_sha256"),
+                            "is_duplicate_source": target_ev.get("is_duplicate_content", False),
+                            "is_independent_corroboration_source": target_ev.get("is_independent_corroboration_source", True),
+                        },
+                    )
+                    try:
+                        output = await tool.execute(input_data)
+                        task.status = "COMPLETED" if output.success else "FAILED"
+                        task.result = {
+                            "findings_extracted": output.findings_extracted,
+                            "execution_time_ms": output.execution_time_ms,
+                            "success": output.success,
+                            "status": output.data.get("status"),
+                        }
+                        if output.success:
+                            state.raw_findings.append({
+                                "tool_name": tool.name,
+                                "evidence_id": ev_id,
+                                "finding_type": output.data.get("artifact_type", "WINDOWS_ARTIFACT"),
+                                "content": output.data,
+                                "provenance": {"source_evidence": target_ev.get("file_name"), "evidence_id": ev_id},
+                            })
+                    except Exception as ex:
+                        logger.error(f"[Evidence Analysis Agent] Windows tool crash: {ex}")
+                        task.status = "FAILED"
+                        task.result = {"error": str(ex)}
+                continue
 
             for target_ev in matched_evs:
                 file_path = target_ev.get("file_path")
@@ -260,7 +379,27 @@ class EntityExtractionAgent:
     async def extract_and_resolve(state: CaseState) -> CaseState:
         logger.info("[Entity Extraction Agent] Resolving canonical entities across evidence items and findings.")
         from app.services.lead_service import LeadService, CASE_003_UUID, CASE_003_NUMBER
+        from app.parsers.dispatcher import CASE_PROFILE_WINDOWS_004, resolve_case_profile
         from app.correlation.forensic_relationship_engine import ForensicRelationshipCorrelationEngine
+
+        profile = resolve_case_profile(
+            case_id=state.case_id,
+            case_number=state.case_number,
+            explicit_profile=state.case_profile,
+            evidence_items=state.evidence_items,
+        )
+        if profile == CASE_PROFILE_WINDOWS_004:
+            from app.evidence.windows_intelligence import WindowsForensicIntelligence
+            if not state.windows_intelligence and state.parsed_windows_bundle:
+                state.windows_intelligence = WindowsForensicIntelligence.analyze_parsed_bundle(
+                    state.parsed_windows_bundle
+                )
+            nodes = (state.windows_intelligence or {}).get("entities", [])
+            state.knowledge_graph_nodes = nodes
+            state.execution_logs.append(
+                f"[Entity Extraction Agent] Resolved {len(nodes)} case-scoped Windows entities."
+            )
+            return state
 
         is_linux = (
             str(state.case_id) == CASE_003_UUID
@@ -287,6 +426,43 @@ class TimelineReconstructionAgent:
     @staticmethod
     async def reconstruct_timeline(state: CaseState) -> CaseState:
         logger.info("[Timeline Reconstruction Agent] Sequencing multi-source chronological timeline.")
+        from app.parsers.dispatcher import CASE_PROFILE_WINDOWS_004, resolve_case_profile
+
+        profile = resolve_case_profile(
+            case_id=state.case_id,
+            case_number=state.case_number,
+            explicit_profile=state.case_profile,
+            evidence_items=state.evidence_items,
+        )
+        if profile == CASE_PROFILE_WINDOWS_004:
+            from app.evidence.windows_intelligence import WindowsForensicIntelligence
+            if not state.windows_intelligence and state.parsed_windows_bundle:
+                state.windows_intelligence = WindowsForensicIntelligence.analyze_parsed_bundle(
+                    state.parsed_windows_bundle
+                )
+            buckets = (state.windows_intelligence or {}).get("timeline", {})
+            state.timeline_buckets = buckets
+            state.timeline_events = list(buckets.get("observed_activities", []))
+            state.undated_activity = list(buckets.get("unknown_time_observations", []))
+            log_msg = (
+                f"[Timeline Reconstruction Agent] Windows profile: "
+                f"{len(state.timeline_events)} observed UTC activities, "
+                f"{len(buckets.get('file_and_app_metadata', []))} metadata records, "
+                f"{len(buckets.get('configuration_records', []))} config records, "
+                f"{len(buckets.get('communication_records', []))} communication records, "
+                f"{len(state.undated_activity)} unknown-TZ/undated observations."
+            )
+            state.execution_logs.append(log_msg)
+            state.audit_events.append({
+                "event_type": "TIMELINE_RECONSTRUCTED",
+                "actor": "AGENT_TIMELINE_RECONSTRUCTION",
+                "details": {
+                    "case_profile": profile,
+                    "counts": {k: len(v) for k, v in buckets.items()},
+                },
+            })
+            return state
+
         from app.evidence.forensic_timeline_engine import ForensicTimelineEngine
 
         timeline_tasks = [t for t in state.tasks if getattr(t, "task_type", "") == "TIMELINE_RECONSTRUCTION" or t.tool_name == "TimelineExtractor"]
@@ -408,6 +584,36 @@ class CorrelationAgent:
         logger.info("[Correlation Agent] Establishing typed, evidence-backed forensic relationships.")
         from app.correlation.forensic_relationship_engine import ForensicRelationshipCorrelationEngine
         from app.services.lead_service import LeadService, CASE_003_UUID, CASE_003_NUMBER
+        from app.parsers.dispatcher import CASE_PROFILE_WINDOWS_004, resolve_case_profile
+
+        profile = resolve_case_profile(
+            case_id=state.case_id,
+            case_number=state.case_number,
+            explicit_profile=state.case_profile,
+            evidence_items=state.evidence_items,
+        )
+        if profile == CASE_PROFILE_WINDOWS_004:
+            from app.evidence.windows_intelligence import WindowsForensicIntelligence
+            if not state.windows_intelligence and state.parsed_windows_bundle:
+                state.windows_intelligence = WindowsForensicIntelligence.analyze_parsed_bundle(
+                    state.parsed_windows_bundle
+                )
+            wi = state.windows_intelligence or {}
+            edges = list(wi.get("relationships", []))
+            rejected_cnt = wi.get("rejected_relationships_count", 0)
+            state.knowledge_graph_edges = edges
+            log_msg = f"[Correlation Agent] Windows profile: established {len(edges)} validated relationships ({rejected_cnt} rejected)."
+            state.execution_logs.append(log_msg)
+            state.audit_events.append({
+                "event_type": "RELATIONSHIPS_CORRELATED",
+                "actor": "AGENT_CORRELATION",
+                "details": {
+                    "case_profile": profile,
+                    "verified_relationships_count": len(edges),
+                    "rejected_co_occurrences_count": rejected_cnt,
+                },
+            })
+            return state
 
         is_linux = (
             str(state.case_id) == CASE_003_UUID
@@ -525,7 +731,26 @@ class AnomalyDetectionAgent:
     @staticmethod
     async def detect_anomalies(state: CaseState) -> CaseState:
         logger.info("[Anomaly Detection Agent] Executing explainable forensic anomaly detection engine.")
-        state.iteration_count += 1
+        from app.parsers.dispatcher import CASE_PROFILE_WINDOWS_004, resolve_case_profile
+
+        profile = resolve_case_profile(
+            case_id=state.case_id,
+            case_number=state.case_number,
+            explicit_profile=state.case_profile,
+            evidence_items=state.evidence_items,
+        )
+        if profile == CASE_PROFILE_WINDOWS_004:
+            anomalies = list((state.windows_intelligence or {}).get("anomalies", []))
+            state.detected_anomalies = anomalies
+            log_msg = f"[Anomaly Detection Agent] Windows profile: identified {len(anomalies)} neutral explainable anomaly pattern(s)."
+            state.execution_logs.append(log_msg)
+            state.audit_events.append({
+                "event_type": "ANOMALIES_DETECTED",
+                "actor": "AGENT_ANOMALY_DETECTION",
+                "details": {"case_profile": profile, "anomalies_count": len(anomalies)},
+            })
+            return state
+
         from app.evidence.forensic_anomaly_engine import ForensicAnomalyDetectionEngine
 
         # 1. Run explainable forensic anomaly engine
@@ -566,6 +791,46 @@ class LeadGenerationAgent:
     async def generate_leads(state: CaseState) -> CaseState:
         logger.info("[Lead Generation Agent] Synthesizing evidence-grounded candidate investigative leads.")
         from app.services.lead_service import LeadService
+        from app.parsers.dispatcher import CASE_PROFILE_WINDOWS_004, resolve_case_profile
+
+        profile = resolve_case_profile(
+            case_id=state.case_id,
+            case_number=state.case_number,
+            explicit_profile=state.case_profile,
+            evidence_items=state.evidence_items,
+        )
+        if profile == CASE_PROFILE_WINDOWS_004:
+            wi = state.windows_intelligence or {}
+            # Merge Milestone 3 activity-based leads (already in state.proposed_leads)
+            # with Phase 5 windows_intelligence leads using stable lead_id deduplication.
+            merged: list = []
+            seen_ids: set = set()
+            for candidate in list(state.proposed_leads or []) + list(wi.get("leads", [])):
+                if not isinstance(candidate, dict):
+                    continue
+                lid = candidate.get("lead_id") or candidate.get("id")
+                if lid and lid in seen_ids:
+                    continue
+                if lid:
+                    seen_ids.add(lid)
+                merged.append(candidate)
+            state.proposed_leads = merged
+            state.insufficient_evidence = len(merged) == 0 and bool(wi.get("insufficient_evidence", True))
+            if state.insufficient_evidence:
+                log_msg = "[Lead Generation Agent] Windows profile: INSUFFICIENT_EVIDENCE to synthesize defensible leads."
+            else:
+                log_msg = f"[Lead Generation Agent] Windows profile: merged {len(merged)} unique evidence-grounded lead(s) (PENDING_REVIEW)."
+            state.execution_logs.append(log_msg)
+            state.audit_events.append({
+                "event_type": "LEADS_GENERATED",
+                "actor": "AGENT_LEAD_GENERATION",
+                "details": {
+                    "case_profile": profile,
+                    "leads_count": len(merged),
+                    "insufficient_evidence": state.insufficient_evidence,
+                },
+            })
+            return state
 
         if LeadService.is_linux_forensic_case(None, state.evidence_items) or state.case_number == "CASE-2026-UBUNTU-BENCHMARK-003":
             from app.evidence.forensic_lead_engine import ForensicLeadSynthesisEngine

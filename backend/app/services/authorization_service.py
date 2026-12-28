@@ -7,8 +7,24 @@ from app.models.evidence import Evidence
 from app.models.lead import Lead
 from app.models.user import User, UserRole
 
+BENCHMARK_CASE_NUMBERS = {
+    "CASE-2026-UBUNTU-BENCHMARK-003",
+    "CASE-2004-NIST-SCHARDT-004",
+}
+BENCHMARK_CASE_IDS = {
+    "f33a71b9-4ab2-4572-859f-8ac27ff7cd9a",
+    "3cafbc82-f6b0-4979-a81f-1626a62ee076",
+}
+
 class AuthorizationService:
     """Enforces strict case-level ownership and role-based permissions to defeat IDOR."""
+
+    @staticmethod
+    def is_benchmark_case(case_obj: Case) -> bool:
+        return (
+            case_obj.case_number in BENCHMARK_CASE_NUMBERS
+            or str(case_obj.id) in BENCHMARK_CASE_IDS
+        )
 
     @staticmethod
     def is_admin(user: User) -> bool:
@@ -35,10 +51,14 @@ class AuthorizationService:
     ) -> Case:
         """
         Retrieves case only if user has authorized access:
-        - ADMIN has oversight on all cases.
-        - INVESTIGATOR can access if they are the assigned investigator, creator, or if case is unassigned/legacy.
-        - REVIEWER can inspect cases assigned/shared with them or unassigned legacy cases (read/review actions only).
-        Raises 404 NOT FOUND if case doesn't exist, or 403 FORBIDDEN if user is unauthorized.
+        - ADMIN has universal oversight on all cases (including benchmark writes).
+        - Official benchmark cases (Case 003 / Case 004): shared read access for all
+          authenticated users; write access (require_investigator_ownership=True) is
+          restricted to ADMIN or explicitly assigned/creator owner — NEVER granted just
+          because assigned_investigator_id / created_by_id are NULL.
+        - Non-benchmark unassigned legacy cases: read-only for authenticated users;
+          writes require ADMIN or explicit owner.
+        Raises 404 NOT FOUND if case doesn't exist, or 403 FORBIDDEN if unauthorized.
         """
         stmt = select(Case).filter(Case.id == case_id)
         res = await db.execute(stmt)
@@ -51,20 +71,33 @@ class AuthorizationService:
         if cls.is_admin(user):
             return case_obj
 
-        # Legacy / unassigned cases (created prior to phase 6.2) remain accessible to active users
-        if not case_obj.assigned_investigator_id and not case_obj.created_by_id:
-            return case_obj
-
-        # Benchmark cases (e.g. CASE-003 reference dataset) remain readable to all authenticated personnel
-        if case_obj.case_number == "CASE-2026-UBUNTU-BENCHMARK-003" and not require_investigator_ownership:
-            return case_obj
-
-        # Ownership match
         is_assigned = (case_obj.assigned_investigator_id == user.id)
         is_creator = (case_obj.created_by_id == user.id)
+        is_benchmark = cls.is_benchmark_case(case_obj)
 
+        # Official benchmark cases: shared read, protected write
+        if is_benchmark:
+            if not require_investigator_ownership:
+                return case_obj
+            if is_assigned or is_creator:
+                return case_obj
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Official benchmark cases are read-only; administrator or explicit owner authorization required for modifications."
+            )
+
+        # Non-benchmark ownership match
         if is_assigned or is_creator:
             return case_obj
+
+        # Legacy unassigned non-benchmark cases: read-only allowed; writes denied
+        if not case_obj.assigned_investigator_id and not case_obj.created_by_id:
+            if not require_investigator_ownership:
+                return case_obj
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Unassigned legacy cases are read-only; administrator or explicit owner authorization required for modifications."
+            )
 
         # If user is REVIEWER and we don't strictly require investigator write-ownership:
         # Reviewers can access cases assigned to them or unassigned cases

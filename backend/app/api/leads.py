@@ -100,13 +100,16 @@ async def _process_human_decision(
                     detail="Investigators cannot approve or reject leads. Reviewer or Admin authorization required."
                 )
 
-        # 2. Case authorization & Self-approval prevention
-        stmt_case = select(Case).filter(Case.id == lead.case_id)
-        res_case = await db.execute(stmt_case)
-        parent_case = res_case.scalars().first()
+        # 2. Case authorization (benchmark & unassigned legacy cases are read-only for non-admin/non-owners)
+        parent_case = await AuthorizationService.get_authorized_case(
+            db=db,
+            case_id=lead.case_id,
+            user=current_user,
+            require_investigator_ownership=True,
+        )
 
+        # 3. Self-approval conflict-of-interest prevention
         if parent_case and user_role != "ADMIN":
-            # An investigator cannot approve their own lead or lead on a case they own as investigator
             if parent_case.assigned_investigator_id == current_user.id and action_label in ["APPROVED", "REJECTED"]:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,

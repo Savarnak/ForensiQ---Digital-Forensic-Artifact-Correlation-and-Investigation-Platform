@@ -1,33 +1,27 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Database,
   Search,
-  Filter,
   CheckCircle2,
   Copy,
   Check,
   FileText,
   FileCode,
   Shield,
-  Clock,
-  Layers,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   ChevronDown,
   X,
-  ExternalLink,
-  Info,
-  HelpCircle,
-  Eye,
-  SlidersHorizontal,
   FileSearch,
-  Tag,
   AlertTriangle,
   RotateCw,
   FolderOpen
 } from 'lucide-react';
 import { getEvidenceFriendlyInfo } from '../utils/evidenceExplanations';
+import { buildArtifactFivePointSummary } from '../utils/investigationExplainer';
+import { VISUAL_EVIDENCE_GROUPS, classifyEvidenceToVisualGroup } from '../utils/visualIntelligence';
+import { resolveCanonicalEvidence } from '../utils/canonicalEvidenceResolver';
 
 export default function EvidenceVault({
   evidenceList = [],
@@ -36,25 +30,55 @@ export default function EvidenceVault({
   error = null,
   onRetry,
   isTechnicalView = false,
-  onToggleTechnicalView
+  onToggleTechnicalView,
+  focusedEvidenceRef = null,
+  onClearFocusedEvidence,
+  initialVisualGroup = 'ALL',
+  onClearInitialVisualGroup
 }) {
   const [searchTerm, setSearchTerm] = useState('');
+  const [visualGroupFilter, setVisualGroupFilter] = useState(initialVisualGroup || 'ALL');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ALL');
   const [selectedItem, setSelectedItem] = useState(null);
   const [copiedHash, setCopiedHash] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [showTechnicalDetails, setShowTechnicalDetails] = useState(isTechnicalView);
-  const pageSize = 10;
+  const pageSize = 15;
 
-  // Keep technical detail view in sync with global Technical View
-  React.useEffect(() => {
+  // Reset filters & selection whenever active case changes
+  useEffect(() => {
+    setSelectedItem(null);
+    setVisualGroupFilter('ALL');
+    setCategoryFilter('ALL');
+    setStatusFilter('ALL');
+    setSearchTerm('');
+    setCurrentPage(1);
+  }, [activeCase?.id]);
+
+  // Apply clickable visual group filter passed from Overview
+  useEffect(() => {
+    if (initialVisualGroup && initialVisualGroup !== 'ALL') {
+      setVisualGroupFilter(initialVisualGroup);
+      setCategoryFilter('ALL');
+      setStatusFilter('ALL');
+      setSearchTerm('');
+      setCurrentPage(1);
+      if (onClearInitialVisualGroup) onClearInitialVisualGroup();
+    }
+  }, [initialVisualGroup, onClearInitialVisualGroup]);
+
+  // Keep technical detail view in sync with global Simplified/Expert View toggle
+  useEffect(() => {
     setShowTechnicalDetails(isTechnicalView);
   }, [isTechnicalView]);
 
-  // Augment each evidence item with human-readable explanations
+  // Augment each evidence item with human-readable explanations & status
   const enrichedEvidenceList = useMemo(() => {
     return evidenceList.map((ev) => {
-      const friendly = getEvidenceFriendlyInfo(ev.file_name);
+      const friendly = getEvidenceFriendlyInfo(ev.file_name, ev);
+      const st = friendly.evidenceStatus || { status: 'PARSED', label: 'Verified', isContentBlocked: false, reason: 'SHA-256 verified.' };
+      const fivePoint = buildArtifactFivePointSummary(ev, friendly);
       return {
         ...ev,
         friendlyTitle: friendly.displayName,
@@ -62,37 +86,91 @@ export default function EvidenceVault({
         friendlyDescription: friendly.shortDescription,
         friendlyWhatItContains: friendly.whatItContains,
         friendlyObservations: friendly.aiObservations,
-        friendlyTechContext: friendly.technicalContext
+        friendlyTechContext: friendly.technicalContext,
+        evidenceStatus: st,
+        fivePoint,
+        visualGroup: classifyEvidenceToVisualGroup(ev),
       };
     });
   }, [evidenceList]);
 
-  // Extract distinct friendly categories
+  // Auto-open clicked evidence reference navigated from Leads, Anomalies, Timeline, or Story
+  useEffect(() => {
+    if (!focusedEvidenceRef || enrichedEvidenceList.length === 0) return;
+    const canonical = resolveCanonicalEvidence(focusedEvidenceRef, enrichedEvidenceList, activeCase?.id || null);
+    const key = String(focusedEvidenceRef).trim().toLowerCase();
+    const match = canonical?.evidence || enrichedEvidenceList.find((ev) => {
+      if (String(ev.id || '').toLowerCase() === key) return true;
+      if (String(ev.file_name || '').toLowerCase() === key) return true;
+      if (String(ev.extracted_metadata?.relative_path || '').toLowerCase() === key) return true;
+      return false;
+    });
+    if (match) {
+      setVisualGroupFilter('ALL');
+      setCategoryFilter('ALL');
+      setStatusFilter('ALL');
+      setSearchTerm(match.file_name || '');
+      setCurrentPage(1);
+      setSelectedItem(match);
+      if (onClearFocusedEvidence) onClearFocusedEvidence();
+    }
+  }, [focusedEvidenceRef, enrichedEvidenceList, onClearFocusedEvidence]);
+
+  // Extract distinct friendly categories & statuses
   const categories = useMemo(() => {
     const set = new Set(enrichedEvidenceList.map((e) => e.friendlyCategory).filter(Boolean));
-    return ['ALL', ...Array.from(set)];
+    return ['ALL', ...Array.from(set).sort()];
+  }, [enrichedEvidenceList]);
+
+  const statuses = useMemo(() => {
+    const set = new Set(enrichedEvidenceList.map((e) => e.evidenceStatus?.status).filter(Boolean));
+    return ['ALL', ...Array.from(set).sort()];
   }, [enrichedEvidenceList]);
 
   // Client-side filtering & search
   const filteredList = useMemo(() => {
+    const q = searchTerm.toLowerCase();
     return enrichedEvidenceList.filter((ev) => {
       const matchSearch =
-        !searchTerm ||
-        ev.friendlyTitle?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        ev.file_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        ev.friendlyDescription?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        ev.hash_sha256?.toLowerCase().includes(searchTerm.toLowerCase());
+        !q ||
+        ev.friendlyTitle?.toLowerCase().includes(q) ||
+        ev.file_name?.toLowerCase().includes(q) ||
+        ev.friendlyDescription?.toLowerCase().includes(q) ||
+        ev.fivePoint?.whatIsIt?.toLowerCase().includes(q) ||
+        ev.friendlyTechContext?.toLowerCase().includes(q) ||
+        ev.hash_sha256?.toLowerCase().includes(q);
 
+      const matchVisualGroup = visualGroupFilter === 'ALL' || ev.visualGroup === visualGroupFilter;
       const matchCategory = categoryFilter === 'ALL' || ev.friendlyCategory === categoryFilter;
-      return matchSearch && matchCategory;
+      const matchStatus = statusFilter === 'ALL' || ev.evidenceStatus?.status === statusFilter;
+      return matchSearch && matchVisualGroup && matchCategory && matchStatus;
     });
-  }, [enrichedEvidenceList, searchTerm, categoryFilter]);
+  }, [enrichedEvidenceList, searchTerm, visualGroupFilter, categoryFilter, statusFilter]);
+
+  const statusBadgeClass = (status) => {
+    switch (status) {
+      case 'PARSED':
+        return 'text-emerald-400 bg-emerald-950/70 border-emerald-800/60';
+      case 'PARSED_WITH_WARNINGS':
+      case 'PARTIAL':
+        return 'text-amber-400 bg-amber-950/70 border-amber-800/60';
+      case 'QUARANTINED':
+        return 'text-rose-400 bg-rose-950/70 border-rose-800/60';
+      case 'RESTRICTED_LOCAL_ONLY':
+        return 'text-rose-300 bg-rose-950/60 border-rose-800';
+      case 'DEFERRED_MULTIMODAL':
+        return 'text-purple-300 bg-purple-950/70 border-purple-800/60';
+      default:
+        return 'text-slate-300 bg-slate-900 border-slate-700';
+    }
+  };
 
   const totalPages = Math.ceil(filteredList.length / pageSize) || 1;
+  const safePage = Math.min(currentPage, totalPages);
   const paginatedItems = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
+    const start = (safePage - 1) * pageSize;
     return filteredList.slice(start, start + pageSize);
-  }, [filteredList, currentPage, pageSize]);
+  }, [filteredList, safePage, pageSize]);
 
   const handleCopyHash = (hash) => {
     navigator.clipboard.writeText(hash);
@@ -115,7 +193,7 @@ export default function EvidenceVault({
         <FolderOpen className="w-10 h-10 text-slate-600 mx-auto" />
         <h3 className="font-bold text-slate-300 text-sm">NO CASE SELECTED</h3>
         <p className="text-slate-400 font-sans text-xs">
-          Please select an active forensic case or activate the CASE-003 benchmark from the sidebar to inspect evidence explanations.
+          Please select an active forensic case from the sidebar to inspect evidence explanations.
         </p>
       </div>
     );
@@ -130,22 +208,22 @@ export default function EvidenceVault({
             <Database className="w-5 h-5" />
           </div>
           <div>
-            <div className="flex items-center space-x-2">
+            <div className="flex items-center space-x-2 flex-wrap gap-y-1">
               <h2 className="text-sm font-bold text-slate-100 font-sans tracking-wide">
-                Forensic Evidence Explainer & Vault
+                Forensic Evidence Explainer &amp; Vault
               </h2>
               <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-cyan-950 text-cyan-400 border border-cyan-800">
-                HUMAN-READABLE DICTIONARY
+                {isTechnicalView ? 'EXPERT MODE' : 'SIMPLIFIED MODE'}
               </span>
             </div>
             <p className="text-[11px] text-slate-400 font-sans">
-              {enrichedEvidenceList.length} ingested forensic artifacts with natural-language purpose descriptions • Case: {activeCase?.case_number}
+              {enrichedEvidenceList.length} cataloged artifact(s) with plain-English explanations &amp; limitations • Case: {activeCase?.case_number}
             </p>
           </div>
         </div>
 
         {/* Search & Filter Controls */}
-        <div className="flex items-center space-x-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
@@ -161,16 +239,49 @@ export default function EvidenceVault({
           </div>
 
           <select
+            aria-label="Filter by visual evidence group"
+            value={visualGroupFilter}
+            onChange={(e) => {
+              setVisualGroupFilter(e.target.value);
+              setCurrentPage(1);
+            }}
+            className="bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-xs text-slate-200 font-sans focus:outline-none focus:border-cyan-500"
+          >
+            <option value="ALL">All Types</option>
+            {VISUAL_EVIDENCE_GROUPS.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.label}
+              </option>
+            ))}
+          </select>
+
+          <select
             value={categoryFilter}
             onChange={(e) => {
               setCategoryFilter(e.target.value);
               setCurrentPage(1);
             }}
-            className="bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-xs text-slate-300 font-mono focus:outline-none focus:border-cyan-500"
+            className="bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-xs text-slate-300 font-mono focus:outline-none focus:border-cyan-500 max-w-[200px]"
           >
             {categories.map((c) => (
               <option key={c} value={c}>
                 {c === 'ALL' ? 'All Forensic Categories' : c}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by availability status"
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setCurrentPage(1);
+            }}
+            className="bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5 text-xs text-slate-300 font-mono focus:outline-none focus:border-cyan-500"
+          >
+            {statuses.map((s) => (
+              <option key={s} value={s}>
+                {s === 'ALL' ? 'All Availability Statuses' : s.replace(/_/g, ' ')}
               </option>
             ))}
           </select>
@@ -204,10 +315,10 @@ export default function EvidenceVault({
             <table className="w-full text-left text-xs font-sans">
               <thead className="bg-slate-950/90 sticky top-0 border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400 z-10 select-none">
                 <tr>
-                  <th className="py-2.5 px-4 font-semibold">Evidence Name & What It Tells Us</th>
+                  <th className="py-2.5 px-4 font-semibold">Evidence Name &amp; Plain-English Meaning</th>
                   <th className="py-2.5 px-3 font-semibold">Category</th>
                   <th className="py-2.5 px-3 font-semibold">Size</th>
-                  <th className="py-2.5 px-3 font-semibold">Integrity</th>
+                  <th className="py-2.5 px-3 font-semibold">Status</th>
                   <th className="py-2.5 px-3 font-semibold text-right">Action</th>
                 </tr>
               </thead>
@@ -228,8 +339,8 @@ export default function EvidenceVault({
                         <Database className="w-8 h-8 text-slate-600" />
                         <span className="font-bold text-slate-300 text-xs">No Evidence Files Available</span>
                         <p className="text-[11px] text-slate-500 leading-relaxed">
-                          {searchTerm || categoryFilter !== 'ALL'
-                            ? 'No evidence artifacts match your search query or selected category filter.'
+                          {searchTerm || categoryFilter !== 'ALL' || statusFilter !== 'ALL'
+                            ? 'No evidence artifacts match your search query or selected filters.'
                             : 'No forensic artifacts have been ingested into this investigation yet.'}
                         </p>
                       </div>
@@ -248,19 +359,21 @@ export default function EvidenceVault({
                       >
                         <td className="py-2.5 px-4">
                           <div className="flex flex-col space-y-0.5">
-                            <div className="font-bold text-slate-100 flex items-center gap-2">
+                            <div className="font-bold text-slate-100 flex items-center gap-2 flex-wrap">
                               {ev.file_type === 'LOG' ? (
                                 <FileCode className="w-4 h-4 text-amber-400 shrink-0" />
                               ) : (
                                 <FileText className="w-4 h-4 text-cyan-400 shrink-0" />
                               )}
                               <span>{ev.friendlyTitle}</span>
-                              <span className="text-[10px] font-mono text-slate-500">
-                                ({ev.file_name})
-                              </span>
+                              {isTechnicalView && (
+                                <span className="text-[10px] font-mono text-slate-500">
+                                  ({ev.file_name})
+                                </span>
+                              )}
                             </div>
                             <p className="text-[11px] text-slate-400 font-sans line-clamp-1">
-                              {ev.friendlyDescription}
+                              {ev.fivePoint.whatIsIt}
                             </p>
                           </div>
                         </td>
@@ -269,13 +382,20 @@ export default function EvidenceVault({
                             {ev.friendlyCategory}
                           </span>
                         </td>
-                        <td className="py-2.5 px-3 text-slate-400 font-mono text-[11px]">
+                        <td className="py-2.5 px-3 text-slate-400 font-mono text-[11px] whitespace-nowrap">
                           {formatBytes(ev.file_size_bytes)}
                         </td>
                         <td className="py-2.5 px-3">
-                          <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 font-bold font-mono bg-emerald-950/70 border border-emerald-800/60 px-1.5 py-0.5 rounded">
-                            <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                            VERIFIED
+                          <span
+                            title={ev.evidenceStatus?.reason}
+                            className={`inline-flex items-center gap-1 text-[10px] font-bold font-mono border px-1.5 py-0.5 rounded whitespace-nowrap ${statusBadgeClass(ev.evidenceStatus?.status)}`}
+                          >
+                            {ev.evidenceStatus?.isContentBlocked ? (
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                            ) : (
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                            )}
+                            {ev.evidenceStatus?.label || 'VERIFIED'}
                           </span>
                         </td>
                         <td className="py-2.5 px-3 text-right">
@@ -284,9 +404,13 @@ export default function EvidenceVault({
                               e.stopPropagation();
                               setSelectedItem(ev);
                             }}
-                            className="text-[11px] text-cyan-400 hover:text-cyan-300 font-mono px-2.5 py-1 rounded border border-cyan-900 bg-cyan-950/40"
+                            className={`text-[11px] font-mono px-2.5 py-1 rounded border ${
+                              ev.evidenceStatus?.isContentBlocked
+                                ? 'text-slate-300 border-slate-700 bg-slate-900'
+                                : 'text-cyan-400 hover:text-cyan-300 border-cyan-900 bg-cyan-950/40'
+                            }`}
                           >
-                            Explain
+                            {ev.evidenceStatus?.isContentBlocked ? 'Metadata' : 'Explain'}
                           </button>
                         </td>
                       </tr>
@@ -300,22 +424,22 @@ export default function EvidenceVault({
           {/* Table Footer Pagination */}
           <div className="bg-slate-950 px-4 py-2 border-t border-slate-800 flex items-center justify-between text-xs font-mono text-slate-400 shrink-0">
             <div>
-              Showing {filteredList.length === 0 ? 0 : (currentPage - 1) * pageSize + 1} to{' '}
-              {Math.min(currentPage * pageSize, filteredList.length)} of {filteredList.length} evidence artifacts
+              Showing {filteredList.length === 0 ? 0 : (safePage - 1) * pageSize + 1} to{' '}
+              {Math.min(safePage * pageSize, filteredList.length)} of {filteredList.length} evidence artifacts
             </div>
             <div className="flex items-center space-x-1.5">
               <button
-                disabled={currentPage <= 1}
+                disabled={safePage <= 1}
                 onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
                 className="p-1 rounded bg-slate-900 border border-slate-800 text-slate-300 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-800"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
               </button>
               <span className="px-2 text-slate-300 font-semibold">
-                {currentPage} / {totalPages}
+                {safePage} / {totalPages}
               </span>
               <button
-                disabled={currentPage >= totalPages}
+                disabled={safePage >= totalPages}
                 onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                 className="p-1 rounded bg-slate-900 border border-slate-800 text-slate-300 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-800"
               >
@@ -325,14 +449,14 @@ export default function EvidenceVault({
           </div>
         </div>
 
-        {/* Evidence Detail Panel (Explainer Drawer) */}
+        {/* Evidence Detail Panel (5-Point Explainer Drawer) */}
         {selectedItem && (
-          <div className="w-full xl:w-[420px] max-h-[45vh] xl:max-h-full bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col space-y-4 shrink-0 shadow-xl overflow-y-auto">
+          <div className="w-full xl:w-[440px] max-h-[50vh] xl:max-h-full bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col space-y-4 shrink-0 shadow-xl overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
               <div className="flex items-center space-x-2">
                 <FileSearch className="w-4 h-4 text-cyan-400" />
                 <h3 className="text-xs font-bold text-slate-100 font-sans uppercase tracking-wider">
-                  Evidence Explainer Card
+                  5-Point Evidence Explainer
                 </h3>
               </div>
               <button
@@ -343,30 +467,95 @@ export default function EvidenceVault({
               </button>
             </div>
 
-            <div className="space-y-3.5 text-xs font-sans">
+            <div className="space-y-3 text-xs font-sans">
               {/* Human-Readable Header */}
               <div className="space-y-1">
-                <span className="text-slate-500 block text-[10px] font-mono uppercase">Display Name</span>
-                <div className="text-slate-100 font-bold text-sm bg-slate-950 p-2.5 rounded border border-slate-800">
+                <span className="text-slate-500 block text-[10px] font-mono uppercase">Artifact</span>
+                <div className="text-slate-100 font-bold text-sm bg-slate-950 p-2.5 rounded border border-slate-800 break-words">
                   {selectedItem.friendlyTitle}
+                  <div className="text-[10px] font-mono text-slate-400 font-normal mt-0.5 break-all">
+                    {selectedItem.extracted_metadata?.relative_path || selectedItem.file_name}
+                  </div>
                 </div>
               </div>
 
-              {/* What This File Contains */}
+              {/* Safe Metadata-Only / Quarantine Notice */}
+              {selectedItem.evidenceStatus?.isContentBlocked && (
+                <div className="bg-amber-950/40 border border-amber-800/70 p-2.5 rounded text-[11px] text-amber-200 space-y-1.5">
+                  <div className="font-mono font-bold text-[10px] uppercase flex items-center gap-1.5">
+                    <Shield className="w-3.5 h-3.5 text-amber-400" />
+                    Content Retrieval Disabled — {selectedItem.evidenceStatus.label}
+                  </div>
+                  <p className="text-amber-200/80 leading-relaxed">{selectedItem.evidenceStatus.reason}</p>
+                  <button
+                    type="button"
+                    disabled
+                    aria-disabled="true"
+                    title={selectedItem.evidenceStatus.reason}
+                    className="px-2.5 py-1 rounded text-[10px] font-mono bg-slate-900 text-slate-500 border border-slate-700 cursor-not-allowed"
+                  >
+                    Raw Download Unavailable
+                  </button>
+                </div>
+              )}
+
+              {/* 1. What is this artifact? */}
               <div className="space-y-1">
                 <span className="text-cyan-400 block text-[10px] font-mono uppercase font-bold">
-                  What Information This File Holds
+                  1. What Is This Artifact?
                 </span>
-                <p className="text-slate-300 text-[11px] leading-relaxed bg-slate-950/80 p-2.5 rounded border border-slate-800/80">
-                  {selectedItem.friendlyWhatItContains || selectedItem.friendlyDescription}
+                <p className="text-slate-200 text-[11px] leading-relaxed bg-slate-950/80 p-2.5 rounded border border-slate-800/80">
+                  {selectedItem.fivePoint.whatIsIt}
                 </p>
               </div>
 
-              {/* AI Key Observations from File */}
+              {/* 2. What information does it generally contain? */}
+              <div className="space-y-1">
+                <span className="text-slate-300 block text-[10px] font-mono uppercase font-bold">
+                  2. What Information Does This Type Hold? (General)
+                </span>
+                <p className="text-slate-300 text-[11px] leading-relaxed bg-slate-950/80 p-2.5 rounded border border-slate-800/80">
+                  {selectedItem.fivePoint.whatItContains}
+                </p>
+              </div>
+
+              {/* 3. What did ForensiQ actually extract from THIS record? */}
+              <div className="space-y-1">
+                <span className="text-emerald-400 block text-[10px] font-mono uppercase font-bold">
+                  3. What Did ForensiQ Extract From This File? (Actual Record)
+                </span>
+                <p className="text-slate-200 text-[11px] leading-relaxed bg-emerald-950/20 p-2.5 rounded border border-emerald-900/50">
+                  {selectedItem.fivePoint.whatForensiqExtracted}
+                </p>
+              </div>
+
+              {/* 4. Why might it be relevant? */}
+              <div className="space-y-1">
+                <span className="text-indigo-300 block text-[10px] font-mono uppercase font-bold">
+                  4. Why Might It Be Relevant?
+                </span>
+                <p className="text-slate-300 text-[11px] leading-relaxed bg-slate-950/80 p-2.5 rounded border border-slate-800/80">
+                  {selectedItem.fivePoint.whyRelevant}
+                </p>
+              </div>
+
+              {/* 5. Limitations */}
+              <div className="space-y-1">
+                <span className="text-amber-300 block text-[10px] font-mono uppercase font-bold">
+                  5. Limitations &amp; What It Does NOT Prove
+                </span>
+                <ul className="list-disc list-inside text-slate-300 text-[11px] leading-relaxed bg-amber-950/20 p-2.5 rounded border border-amber-900/40 space-y-1">
+                  {selectedItem.fivePoint.limitations.map((lim, i) => (
+                    <li key={i}>{lim}</li>
+                  ))}
+                </ul>
+              </div>
+
+              {/* Detailed Observations (when curated observations exist, e.g. Case 003) */}
               {selectedItem.friendlyObservations && selectedItem.friendlyObservations.length > 0 && (
-                <div className="space-y-2">
+                <div className="space-y-2 pt-1">
                   <span className="text-emerald-400 block text-[10px] font-mono uppercase font-bold">
-                    What The AI Extracted From This File ({selectedItem.friendlyObservations.length} Observations)
+                    Documented Observations ({selectedItem.friendlyObservations.length})
                   </span>
                   <div className="space-y-2">
                     {selectedItem.friendlyObservations.map((obs, idx) => (
@@ -388,13 +577,13 @@ export default function EvidenceVault({
                 </div>
               )}
 
-              {/* Collapsible Technical Details (For Advanced Examiners) */}
+              {/* Collapsible Technical Details (Auto-expanded in Expert View) */}
               <div className="pt-2 border-t border-slate-800/80 space-y-2">
                 <button
                   onClick={() => setShowTechnicalDetails(!showTechnicalDetails)}
                   className="w-full flex items-center justify-between text-[11px] font-mono text-slate-400 hover:text-slate-200 bg-slate-950 p-2 rounded border border-slate-800"
                 >
-                  <span>{showTechnicalDetails ? 'HIDE TECHNICAL FORENSIC DETAILS' : 'SHOW TECHNICAL FORENSIC DETAILS'}</span>
+                  <span>{showTechnicalDetails ? 'HIDE FORENSIC EXPERT DETAILS' : 'SHOW FORENSIC EXPERT DETAILS'}</span>
                   {showTechnicalDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                 </button>
 
@@ -402,7 +591,7 @@ export default function EvidenceVault({
                   <div className="bg-slate-950 p-3 rounded border border-slate-800 space-y-2 font-mono text-[11px]">
                     <div>
                       <span className="text-slate-500 text-[10px] block">ORIGINAL FILENAME:</span>
-                      <span className="text-slate-200 font-bold">{selectedItem.file_name}</span>
+                      <span className="text-slate-200 font-bold break-all">{selectedItem.file_name}</span>
                     </div>
 
                     <div>
@@ -412,13 +601,28 @@ export default function EvidenceVault({
 
                     <div className="grid grid-cols-2 gap-2 text-[10px]">
                       <div>
-                        <span className="text-slate-500 block">FILE TYPE:</span>
-                        <span className="text-slate-300">{selectedItem.file_type || 'FILE'}</span>
+                        <span className="text-slate-500 block">DETECTED TYPE:</span>
+                        <span className="text-slate-300">{selectedItem.extracted_metadata?.detected_type || selectedItem.file_type || 'FILE'}</span>
                       </div>
                       <div>
                         <span className="text-slate-500 block">EXACT BYTE SIZE:</span>
                         <span className="text-slate-300">{selectedItem.file_size_bytes} bytes</span>
                       </div>
+                      {selectedItem.extracted_metadata?.parser_name && (
+                        <div>
+                          <span className="text-slate-500 block">PARSER:</span>
+                          <span className="text-cyan-300">
+                            {selectedItem.extracted_metadata.parser_name}
+                            {selectedItem.extracted_metadata.parser_version ? ` v${selectedItem.extracted_metadata.parser_version}` : ''}
+                          </span>
+                        </div>
+                      )}
+                      {selectedItem.extracted_metadata?.storage_tier && (
+                        <div>
+                          <span className="text-slate-500 block">STORAGE TIER:</span>
+                          <span className="text-slate-300">{selectedItem.extracted_metadata.storage_tier}</span>
+                        </div>
+                      )}
                     </div>
 
                     <div>
@@ -437,11 +641,25 @@ export default function EvidenceVault({
                       </div>
                     </div>
 
-                    <div className="text-[10px] text-slate-400 space-y-1 pt-1 border-t border-slate-800">
-                      <div><strong className="text-slate-300">File Verification:</strong> SHA-256 verified against ingestion manifest (100% hash parity).</div>
-                      <div><strong className="text-slate-300">Preservation Status:</strong> Master raw image quarantined; working copy isolated under read-only flags (<code className="text-cyan-400">chmod 0444</code>).</div>
-                      <div><strong className="text-slate-300">Storage Immutability:</strong> Read-only filesystem attributes prevent local modification, but do not constitute hardware WORM immutability.</div>
-                    </div>
+                    {selectedItem.extracted_metadata?.object_key && (
+                      <div>
+                        <span className="text-slate-500 text-[10px] block">S3 OBJECT KEY:</span>
+                        <div className="text-slate-400 break-all text-[10px] bg-slate-900 p-1.5 rounded mt-0.5">
+                          {selectedItem.extracted_metadata.object_key}
+                        </div>
+                      </div>
+                    )}
+
+                    {selectedItem.extracted_metadata && (
+                      <details className="pt-1 border-t border-slate-800">
+                        <summary className="text-[10px] text-slate-400 cursor-pointer hover:text-slate-200">
+                          Raw Extracted Metadata JSON
+                        </summary>
+                        <pre className="text-[9px] text-slate-400 bg-slate-900 p-2 rounded mt-1 overflow-x-auto max-h-48">
+                          {JSON.stringify(selectedItem.extracted_metadata, null, 2)}
+                        </pre>
+                      </details>
+                    )}
                   </div>
                 )}
               </div>

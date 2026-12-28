@@ -219,7 +219,7 @@ async def test_get_current_user_with_settings_and_production_enforcement():
             username=test_username,
             email=f"{test_username}@forensiq.internal",
             hashed_password=PasswordSecurity.hash_password("Pass1234!"),
-            role=UserRole.ANALYST,
+            role=UserRole.INVESTIGATOR,
             is_active=True
         )
         session.add(user)
@@ -252,7 +252,7 @@ async def test_get_current_user_with_settings_and_production_enforcement():
             assert "Authentication required" in exc_info.value.detail
 
             # 3. Production environment with valid JWT token -> Should succeed
-            token = JWTService.create_access_token(user_id=test_user_id, role=UserRole.ANALYST.value)
+            token = JWTService.create_access_token(subject=test_user_id, claims={"role": UserRole.INVESTIGATOR.value})
             req_jwt = build_mock_request()
             resolved_jwt_user = await get_current_user(request=req_jwt, token=token, db=session)
             assert resolved_jwt_user.id == test_user_id

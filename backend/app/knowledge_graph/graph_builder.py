@@ -10,7 +10,25 @@ NODE_TYPES = [
     "Location",
     "Evidence",
     "Event",
-    "VehicleObject"
+    "VehicleObject",
+    # Windows Forensic Entity Types (Phase 5)
+    "UserAccount",
+    "StorageVolume",
+    "File",
+    "Directory",
+    "Application",
+    "RegistryKey",
+    "Domain",
+    "Url",
+    "IpAddress",
+    "NetworkEndpoint",
+    "IrcNickname",
+    "IrcChannel",
+    "EmailAddress",
+    "Message",
+    "Newsgroup",
+    "NetworkConversation",
+    "UnknownEntity",
 ]
 
 RELATIONSHIP_TYPES = [
@@ -21,7 +39,27 @@ RELATIONSHIP_TYPES = [
     "MENTIONED_IN",
     "OCCURRED_AT",
     "SUPPORTED_BY",
-    "CORRELATES_WITH"
+    "CORRELATES_WITH",
+    # Windows Forensic Relationship Types (Phase 5)
+    "SHORTCUT_REFERENCES_FILE",
+    "SHORTCUT_REFERENCES_VOLUME",
+    "SHARED_VOLUME_REFERENCE",
+    "BROWSER_RECORD_REFERENCES_URL",
+    "URL_BELONGS_TO_DOMAIN",
+    "COOKIE_ASSOCIATED_WITH_DOMAIN",
+    "REGISTRY_VALUE_REFERENCES_URL",
+    "REGISTRY_KEY_CONTAINS_VALUE",
+    "IRC_MESSAGE_HAS_NICKNAME",
+    "IRC_MESSAGE_IN_CHANNEL",
+    "IRC_NICKNAME_CHANGED_TO",
+    "PACKET_BELONGS_TO_CONVERSATION",
+    "CONVERSATION_USES_ENDPOINT",
+    "DBX_MESSAGE_IN_STORE",
+    "MESSAGE_REFERENCES_MESSAGE",
+    "CONFIG_REFERENCES_URL",
+    "CONFIG_REFERENCES_PATH",
+    "CROSS_ARTIFACT_FILE_REFERENCE",
+    "CROSS_ARTIFACT_DOMAIN_REFERENCE",
 ]
 
 class KnowledgeGraphBuilder:
@@ -29,7 +67,8 @@ class KnowledgeGraphBuilder:
 
     @staticmethod
     def create_node(node_id: str, label: str, name: str, properties: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        valid_label = label if label in NODE_TYPES else "Person"
+        # Do NOT silently classify unknown entities as Person
+        valid_label = label if label in NODE_TYPES else "UnknownEntity"
         props = properties or {}
         return {
             "id": node_id,

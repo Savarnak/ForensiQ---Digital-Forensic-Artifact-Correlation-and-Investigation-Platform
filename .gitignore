@@ -22,6 +22,7 @@ ENV/
 /backend/data/
 /data/evidence/
 data/evidence/
+data/evidence_cache/
 # Frontend dependencies and build artifacts
 /frontend/node_modules/
 /frontend/dist/

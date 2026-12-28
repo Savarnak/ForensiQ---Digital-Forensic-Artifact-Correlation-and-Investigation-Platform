@@ -24,9 +24,15 @@ class CaseState(BaseModel):
 
     case_id: str
     case_number: str
+    case_profile: Optional[str] = None
     run_id: str = ""
     investigation_goal: str
     evidence_items: List[Dict[str, Any]] = Field(default_factory=list)
+    parsed_windows_bundle: Optional[Dict[str, Any]] = None
+    windows_intelligence: Optional[Dict[str, Any]] = None
+    timeline_buckets: Dict[str, List[Dict[str, Any]]] = Field(default_factory=dict)
+    llm_used: bool = False
+    insufficient_evidence: bool = False
     tasks: List[TaskStep] = Field(default_factory=list)
     raw_findings: List[Dict[str, Any]] = Field(default_factory=list)
     standardized_findings: List[Dict[str, Any]] = Field(default_factory=list)
@@ -38,6 +44,9 @@ class CaseState(BaseModel):
     evidence_contradictions: List[Dict[str, Any]] = Field(default_factory=list)
     detected_anomalies: List[Dict[str, Any]] = Field(default_factory=list)
     proposed_leads: List[Dict[str, Any]] = Field(default_factory=list)
+    reconstructed_activities: List[Dict[str, Any]] = Field(default_factory=list)
+    activity_chains: List[Dict[str, Any]] = Field(default_factory=list)
+    investigative_hypotheses: List[Dict[str, Any]] = Field(default_factory=list)
     execution_logs: List[str] = Field(default_factory=list)
     agent_telemetry: List[Dict[str, Any]] = Field(default_factory=list)
     audit_events: List[Dict[str, Any]] = Field(default_factory=list)

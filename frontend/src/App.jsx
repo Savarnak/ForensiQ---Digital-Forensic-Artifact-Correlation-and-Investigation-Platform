@@ -14,18 +14,21 @@ import TimelineView from './components/TimelineView';
 import LeadReviewBoard from './components/LeadReviewBoard';
 import AuditTrailView from './components/AuditTrailView';
 import GapContradictionPanel from './components/GapContradictionPanel';
+import ForensicAnomalyPanel from './components/ForensicAnomalyPanel';
 import AdminWorkspace from './components/AdminWorkspace';
 import ExecutionLogsModal from './components/ExecutionLogsModal';
 
 import {
   fetchHealth,
   fetchCases,
-  fetchEvidence,
+  fetchAllEvidence,
+  fetchAnomalies,
   runOrchestrator,
   fetchOrchestratorResults,
   fetchAuditEvents,
   fetchLeads,
-  activateBenchmarkCase003
+  activateBenchmarkCase003,
+  activateBenchmarkCase004
 } from './services/api';
 
 const VALID_WORKSTATION_TABS = [
@@ -36,6 +39,7 @@ const VALID_WORKSTATION_TABS = [
   'graph',
   'timeline',
   'leads',
+  'anomalies',
   'audit',
   'gaps',
   'admin'
@@ -55,6 +59,8 @@ export default function App() {
   const requestGenerationRef = React.useRef(0);
 
   const [evidenceList, setEvidenceList] = useState([]);
+  const [evidenceTotal, setEvidenceTotal] = useState(0);
+  const [anomalies, setAnomalies] = useState([]);
   const [isEvidenceLoading, setIsEvidenceLoading] = useState(false);
   const [evidenceError, setEvidenceError] = useState(null);
   const [orchestratorResults, setOrchestratorResults] = useState(null);
@@ -62,7 +68,10 @@ export default function App() {
   const [leads, setLeads] = useState([]);
   const [isOrchestrating, setIsOrchestrating] = useState(false);
   const [isActivatingCase003, setIsActivatingCase003] = useState(false);
+  const [isActivatingCase004, setIsActivatingCase004] = useState(false);
   const [showLogsModal, setShowLogsModal] = useState(false);
+  const [focusedEvidenceRef, setFocusedEvidenceRef] = useState(null);
+  const [focusedVisualGroup, setFocusedVisualGroup] = useState('ALL');
 
   // Global Investigator View (default) vs Technical View (expandable)
   const [isTechnicalView, setIsTechnicalView] = useState(false);
@@ -77,11 +86,60 @@ export default function App() {
     localStorage.setItem('activeWorkstationTab', activeTab);
   }, [activeTab]);
 
-  // Initial load
+  // Persist selected case ID scoped strictly to the authenticated user (never stores credentials or evidence)
+  const getCaseStorageKey = (userObj = currentUser) => {
+    const uid = userObj?.id || userObj?.username;
+    return uid ? `forensiq_selected_case_${uid}` : null;
+  };
+
+  const persistSelectedCaseId = (caseId, userObj = currentUser) => {
+    const key = getCaseStorageKey(userObj);
+    if (!key || !caseId) return;
+    try {
+      localStorage.setItem(key, String(caseId));
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  };
+
+  const readPersistedCaseId = (userObj = currentUser) => {
+    const key = getCaseStorageKey(userObj);
+    if (!key) return null;
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  };
+
+  const resolveInitialCase = (casesList, userObj = currentUser) => {
+    if (!Array.isArray(casesList) || casesList.length === 0) return null;
+    const savedId = readPersistedCaseId(userObj);
+    if (savedId) {
+      const savedMatch = casesList.find((c) => String(c.id) === String(savedId));
+      if (savedMatch) return savedMatch;
+      // Clear stale/inaccessible saved case ID
+      const key = getCaseStorageKey(userObj);
+      if (key) {
+        try { localStorage.removeItem(key); } catch { /* ignore */ }
+      }
+    }
+    const benchmarkCase = casesList.find((c) => c.case_number === 'CASE-2026-UBUNTU-BENCHMARK-003');
+    return benchmarkCase || casesList[0];
+  };
+
+  // Initial load & reset on logout / user change
   useEffect(() => {
-    if (!isAuthenticated) return;
-    loadInitialData();
-  }, [isAuthenticated]);
+    if (!isAuthenticated) {
+      requestGenerationRef.current += 1;
+      setCases([]);
+      setActiveCase(null);
+      clearCaseState();
+      return;
+    }
+    if (!currentUser?.id && !currentUser?.username) return;
+    loadInitialData(currentUser);
+  }, [isAuthenticated, currentUser?.id, currentUser?.username]);
 
   // Load case-specific data
   useEffect(() => {
@@ -89,7 +147,7 @@ export default function App() {
     loadCaseData(activeCase.id);
   }, [activeCase?.id]);
 
-  const loadInitialData = async () => {
+  const loadInitialData = async (userOverride = currentUser) => {
     try {
       const [health, casesList] = await Promise.all([
         fetchHealth().catch(() => ({ status: 'degraded' })),
@@ -98,12 +156,13 @@ export default function App() {
       setSystemStatus(health);
       setCases(casesList);
 
-      // Default to real-world benchmark CASE-003 if available
-      const benchmarkCase = casesList.find((c) => c.case_number === 'CASE-2026-UBUNTU-BENCHMARK-003');
-      if (benchmarkCase) {
-        setActiveCase(benchmarkCase);
-      } else if (casesList.length > 0) {
-        setActiveCase(casesList[0]);
+      const initialCase = resolveInitialCase(casesList, userOverride);
+      if (initialCase) {
+        setActiveCase(initialCase);
+        persistSelectedCaseId(initialCase.id, userOverride);
+      } else {
+        setActiveCase(null);
+        clearCaseState();
       }
     } catch (err) {
       console.error('Failed to initialize workstation data:', err);
@@ -121,29 +180,32 @@ export default function App() {
     const currentRequestedId = caseId;
 
     try {
-      const [evListResult, orchResults, auditLogs, leadsList] = await Promise.all([
-        fetchEvidence(caseId).catch((err) => {
+      const [evListResult, orchResults, auditLogs, leadsList, anomResult] = await Promise.all([
+        fetchAllEvidence(caseId).catch((err) => {
           console.error(`Failed to fetch evidence for case ${caseId}:`, err);
           if (activeCaseIdRef.current === currentRequestedId && requestGenerationRef.current === currentGeneration) {
             setEvidenceError(err?.message || 'Failed to retrieve evidence artifacts from backend.');
           }
-          return [];
+          return { items: [], total: 0 };
         }),
         fetchOrchestratorResults(caseId).catch(() => null),
         fetchAuditEvents(caseId).catch(() => []),
-        fetchLeads(caseId).catch(() => [])
+        fetchLeads(caseId).catch(() => []),
+        fetchAnomalies(caseId).catch(() => ({ anomalies: [] }))
       ]);
 
       // Only apply state update if user hasn't switched cases and no newer request was dispatched
       if (activeCaseIdRef.current === currentRequestedId && requestGenerationRef.current === currentGeneration) {
-        // Handle both raw array response and paginated { items: [...], total: ... } response structures
         const items = Array.isArray(evListResult)
           ? evListResult
           : (evListResult && Array.isArray(evListResult.items) ? evListResult.items : []);
+        const total = Array.isArray(evListResult) ? evListResult.length : (evListResult?.total ?? items.length);
         setEvidenceList(items);
+        setEvidenceTotal(total);
         setOrchestratorResults(orchResults);
         setAuditEvents(auditLogs);
         setLeads(leadsList);
+        setAnomalies(Array.isArray(anomResult?.anomalies) ? anomResult.anomalies : []);
       }
     } catch (err) {
       console.error(`Failed to load case data for ${caseId}:`, err);
@@ -157,14 +219,36 @@ export default function App() {
     }
   };
 
-  const handleCaseSelect = (caseObj) => {
-    if (!caseObj || caseObj.id === activeCase?.id) return;
-    // Clear evidenceList immediately on case switch to avoid displaying stale artifacts
+  const clearCaseState = () => {
     setEvidenceList([]);
+    setEvidenceTotal(0);
     setOrchestratorResults(null);
     setAuditEvents([]);
     setLeads([]);
+    setAnomalies([]);
+    setEvidenceError(null);
+    setFocusedEvidenceRef(null);
+    setFocusedVisualGroup('ALL');
+  };
+
+  const handleOpenEvidence = (evidenceRef) => {
+    if (!evidenceRef) return;
+    setFocusedVisualGroup('ALL');
+    setFocusedEvidenceRef(String(evidenceRef));
+    setActiveTab('evidence');
+  };
+
+  const handleOpenEvidenceGroup = (groupId) => {
+    setFocusedEvidenceRef(null);
+    setFocusedVisualGroup(groupId || 'ALL');
+    setActiveTab('evidence');
+  };
+
+  const handleCaseSelect = (caseObj) => {
+    if (!caseObj || caseObj.id === activeCase?.id) return;
+    clearCaseState();
     setActiveCase(caseObj);
+    persistSelectedCaseId(caseObj.id);
   };
 
   const handleActivateCase003 = async () => {
@@ -172,23 +256,36 @@ export default function App() {
     try {
       const activated = await activateBenchmarkCase003();
       if (activated && activated.id) {
-        // Clear old case artifacts immediately
-        setEvidenceList([]);
-        setOrchestratorResults(null);
-        setAuditEvents([]);
-        setLeads([]);
-
-        // Refresh cases list
+        clearCaseState();
         const updatedCases = await fetchCases().catch(() => []);
         setCases(updatedCases);
-
         const target = updatedCases.find((c) => c.id === activated.id || c.case_number === 'CASE-2026-UBUNTU-BENCHMARK-003') || activated;
         setActiveCase(target);
+        persistSelectedCaseId(target.id);
       }
     } catch (err) {
       console.error('Failed to activate CASE-003 benchmark:', err);
     } finally {
       setIsActivatingCase003(false);
+    }
+  };
+
+  const handleActivateCase004 = async () => {
+    setIsActivatingCase004(true);
+    try {
+      const activated = await activateBenchmarkCase004();
+      if (activated && activated.id) {
+        clearCaseState();
+        const updatedCases = await fetchCases().catch(() => []);
+        setCases(updatedCases);
+        const target = updatedCases.find((c) => c.id === activated.id || c.case_number === 'CASE-2004-NIST-SCHARDT-004') || activated;
+        setActiveCase(target);
+        persistSelectedCaseId(target.id);
+      }
+    } catch (err) {
+      console.error('Failed to activate CASE-004 benchmark:', err);
+    } finally {
+      setIsActivatingCase004(false);
     }
   };
 
@@ -223,7 +320,7 @@ export default function App() {
   }
 
   if (!isAuthenticated) {
-    return <AuthModal onAuthenticated={loadInitialData} />;
+    return <AuthModal onAuthenticated={() => {}} />;
   }
 
   return (
@@ -232,7 +329,7 @@ export default function App() {
       <Header
         systemStatus={systemStatus}
         activeCase={activeCase}
-        evidenceCount={evidenceList.length}
+        evidenceCount={evidenceTotal || evidenceList.length}
         isTechnicalView={isTechnicalView}
         onToggleTechnicalView={() => setIsTechnicalView(!isTechnicalView)}
       />
@@ -247,7 +344,9 @@ export default function App() {
           activeCase={activeCase}
           onSelectCase={handleCaseSelect}
           onActivateCase003={handleActivateCase003}
+          onActivateCase004={handleActivateCase004}
           isActivating={isActivatingCase003}
+          isActivating004={isActivatingCase004}
         />
 
         {/* Primary Content Canvas */}
@@ -256,10 +355,14 @@ export default function App() {
             <InvestigationOverview
               activeCase={activeCase}
               evidenceList={evidenceList}
+              evidenceTotal={evidenceTotal}
               orchestratorResults={orchestratorResults}
               auditEvents={auditEvents}
               leads={leads}
+              anomalies={anomalies}
               onNavigateTab={setActiveTab}
+              onOpenEvidenceGroup={handleOpenEvidenceGroup}
+              onOpenEvidence={handleOpenEvidence}
               isTechnicalView={isTechnicalView}
               onToggleTechnicalView={() => setIsTechnicalView(!isTechnicalView)}
             />
@@ -268,7 +371,14 @@ export default function App() {
           {activeTab === 'story' && (
             <InvestigationStory
               activeCase={activeCase}
+              evidenceList={evidenceList}
+              evidenceTotal={evidenceTotal}
+              orchestratorResults={orchestratorResults}
+              anomalies={anomalies}
+              leads={leads}
               onNavigateTab={setActiveTab}
+              onOpenEvidence={handleOpenEvidence}
+              isTechnicalView={isTechnicalView}
             />
           )}
 
@@ -281,6 +391,10 @@ export default function App() {
               onRetry={() => activeCase?.id && loadCaseData(activeCase.id)}
               isTechnicalView={isTechnicalView}
               onToggleTechnicalView={() => setIsTechnicalView(!isTechnicalView)}
+              focusedEvidenceRef={focusedEvidenceRef}
+              onClearFocusedEvidence={() => setFocusedEvidenceRef(null)}
+              initialVisualGroup={focusedVisualGroup}
+              onClearInitialVisualGroup={() => setFocusedVisualGroup('ALL')}
             />
           )}
 
@@ -290,6 +404,7 @@ export default function App() {
               isOrchestrating={isOrchestrating}
               onRunOrchestrator={handleRunOrchestrator}
               activeCase={activeCase}
+              isTechnicalView={isTechnicalView}
             />
           )}
 
@@ -297,6 +412,8 @@ export default function App() {
             <KnowledgeGraphView
               orchestratorResults={orchestratorResults}
               activeCase={activeCase}
+              isTechnicalView={isTechnicalView}
+              onOpenEvidence={handleOpenEvidence}
             />
           )}
 
@@ -304,13 +421,30 @@ export default function App() {
             <TimelineView
               activeCase={activeCase}
               orchestratorResults={orchestratorResults}
+              isTechnicalView={isTechnicalView}
+              onOpenEvidence={handleOpenEvidence}
             />
           )}
 
           {activeTab === 'leads' && (
             <LeadReviewBoard
+              activeCase={activeCase}
               leads={leads}
+              evidenceList={evidenceList}
+              relationships={orchestratorResults?.correlations?.knowledge_graph?.edges || []}
+              nodes={orchestratorResults?.correlations?.knowledge_graph?.nodes || []}
               onLeadUpdated={handleLeadUpdated}
+              onOpenEvidence={handleOpenEvidence}
+              isTechnicalView={isTechnicalView}
+            />
+          )}
+
+          {activeTab === 'anomalies' && (
+            <ForensicAnomalyPanel
+              activeCase={activeCase}
+              evidenceList={evidenceList}
+              onOpenEvidence={handleOpenEvidence}
+              isTechnicalView={isTechnicalView}
             />
           )}
 
@@ -319,6 +453,7 @@ export default function App() {
               activeCase={activeCase}
               auditEvents={auditEvents}
               orchestratorResults={orchestratorResults}
+              isTechnicalView={isTechnicalView}
             />
           )}
 

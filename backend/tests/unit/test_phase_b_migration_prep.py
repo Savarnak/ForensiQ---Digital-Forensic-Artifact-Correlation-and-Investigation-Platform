@@ -94,12 +94,12 @@ def test_database_url_normalization_and_cross_platform_evidence_resolution(tmp_p
 
 @pytest.mark.asyncio
 async def test_case003_export_manifest_transactional_import_idempotency_and_rollback(tmp_path):
-    if not SOURCE_DB.exists():
-        pytest.skip("Local argus_local.db not present")
+    from tests.unit._case003_synthetic_fixture import build_synthetic_case003_sqlite
+    synth_db = build_synthetic_case003_sqlite(tmp_path)
 
     stage_dir = tmp_path / "staged_evidence"
     bundle = export_case_bundle(
-        source_db_path=str(SOURCE_DB),
+        source_db_path=str(synth_db),
         case_id=CASE_003_ID,
         stage_evidence_dir=str(stage_dir),
         target_evidence_dir="/var/data/forensiq/evidence",

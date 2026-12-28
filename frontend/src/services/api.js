@@ -171,6 +171,50 @@ export async function activateBenchmarkCase003() {
   return parseJsonResponse(res, 'Failed to activate benchmark CASE-003');
 }
 
+export async function activateBenchmarkCase004() {
+  const res = await authFetch(`${API_BASE}/cases/activate-benchmark/case-004`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  return parseJsonResponse(res, 'Failed to activate benchmark CASE-004');
+}
+
+export async function fetchAllEvidence(caseId) {
+  const limit = 500;
+  let page = 1;
+  let totalPages = 1;
+  let total = 0;
+  const allItems = [];
+  while (page <= totalPages && page <= 10) {
+    const res = await authFetch(`${API_BASE}/cases/${caseId}/evidence?page=${page}&limit=${limit}`);
+    const data = await parseJsonResponse(res, 'Failed to fetch evidence files');
+    if (Array.isArray(data)) {
+      return { items: data, total: data.length };
+    }
+    const items = Array.isArray(data?.items) ? data.items : [];
+    allItems.push(...items);
+    total = data?.total ?? allItems.length;
+    totalPages = data?.total_pages ?? 1;
+    if (items.length === 0) break;
+    page += 1;
+  }
+  return { items: allItems, total };
+}
+
+export async function fetchAnomalies(caseId, { signal } = {}) {
+  const res = await authFetch(`${API_BASE}/cases/${caseId}/anomalies`, signal ? { signal } : {});
+  return parseJsonResponse(res, 'Failed to fetch case anomalies');
+}
+
+export async function reviewAnomaly(caseId, anomalyId, action, notes) {
+  const res = await authFetch(`${API_BASE}/cases/${caseId}/anomalies/${anomalyId}/review`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, notes }),
+  });
+  return parseJsonResponse(res, 'Failed to submit anomaly review');
+}
+
 export async function fetchCaseEntities(caseId, { page = 1, limit = 50, category, search } = {}) {
   const params = new URLSearchParams({ page: String(page), limit: String(limit) });
   if (category) params.append('category', category);
@@ -246,8 +290,8 @@ export async function fetchOrchestratorResults(caseId) {
   return parseJsonResponse(res, 'Failed to fetch orchestrator results');
 }
 
-export async function fetchTimeline(caseId) {
-  const res = await authFetch(`${API_BASE}/cases/${caseId}/timeline`);
+export async function fetchTimeline(caseId, { signal } = {}) {
+  const res = await authFetch(`${API_BASE}/cases/${caseId}/timeline`, signal ? { signal } : {});
   return parseJsonResponse(res, 'Failed to fetch case timeline');
 }
 
@@ -340,4 +384,18 @@ export async function requestAnalysisLead(leadId, investigatorId, reason) {
     body: JSON.stringify({ investigator_id: investigatorId, reason }),
   });
   return parseJsonResponse(res, 'Request analysis failed');
+}
+
+export async function fetchCaseFindings(caseId, { findingType = '', page = 1, limit = 50, signal } = {}) {
+  const params = new URLSearchParams();
+  if (findingType && findingType !== 'ALL') params.set('finding_type', findingType);
+  params.set('page', String(page));
+  params.set('limit', String(limit));
+  const res = await authFetch(`${API_BASE}/cases/${caseId}/findings?${params.toString()}`, { signal });
+  return parseJsonResponse(res, 'Failed to fetch case findings');
+}
+
+export async function fetchSupplementalIntelligenceSummary(caseId, { signal } = {}) {
+  const res = await authFetch(`${API_BASE}/cases/${caseId}/supplemental-intelligence/summary`, { signal });
+  return parseJsonResponse(res, 'Failed to fetch supplemental intelligence summary');
 }

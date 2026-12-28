@@ -679,7 +679,7 @@ export default function CaseDashboard({ cases, activeCase, onSelectCase, onCaseC
                     : reportData.audit_verification?.chain_status === 'LEGACY_UNCHAINED'
                     ? 'LEGACY UNCHAINED (PRE-HASH)'
                     : reportData.audit_verification?.verified
-                    ? 'VERIFIED (IMMUTABLE)'
+                    ? 'VERIFIED (TAMPER-EVIDENT)'
                     : 'INTEGRITY MISMATCH'}
                 </span>
                 <span>Records Verified: {reportData.audit_verification?.verified_count ?? 0}</span>

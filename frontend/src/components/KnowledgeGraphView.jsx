@@ -17,7 +17,7 @@ import {
   Compass,
   Table2
 } from 'lucide-react';
-import { fetchCaseRelationships } from '../services/api';
+import { fetchCaseEntities, fetchCaseRelationships } from '../services/api';
 import {
   getCanonicalEntityType,
   getEntityMeta,
@@ -28,6 +28,7 @@ import {
 } from '../utils/knowledgeGraphMetadata';
 import { EntityIcon } from './KnowledgeGraphIcons';
 import KnowledgeGraphOverviewMode from './KnowledgeGraphOverviewMode';
+import ActivityConnectionsPanel from './ActivityConnectionsPanel';
 import KnowledgeGraphEvidenceMode from './KnowledgeGraphEvidenceMode';
 import KnowledgeGraphExplainerPanel from './KnowledgeGraphExplainerPanel';
 
@@ -80,7 +81,8 @@ function computeDomainClusterPositions(rawNodes, degreeMap) {
   return positions;
 }
 
-export default function KnowledgeGraphView({ orchestratorResults, activeCase }) {
+export default function KnowledgeGraphView({ orchestratorResults, activeCase, isTechnicalView = false, onOpenEvidence }) {
+  const [graphDomain, setGraphDomain] = useState('entities'); // 'entities' | 'activities'
   const [viewMode, setViewMode] = useState('overview'); // 'overview' (default) | 'explore' | 'evidence'
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [filterType, setFilterType] = useState('ALL');
@@ -104,12 +106,61 @@ export default function KnowledgeGraphView({ orchestratorResults, activeCase }) 
   const [activeEdgesList, setActiveEdgesList] = useState(baseRawEdges);
 
   useEffect(() => {
+    setGraphDomain('entities');
     setActiveNodesList(baseRawNodes);
     setActiveEdgesList(baseRawEdges);
     setExpandedNodesCount(0);
     setSelectedElement(null);
     setElementType(null);
-  }, [orchestratorResults]);
+    setSelectedCategory('ALL');
+    setFilterType('ALL');
+    setClassificationFilter('ALL');
+    setSearchQuery('');
+  }, [activeCase?.id, orchestratorResults]);
+
+  const handleLoadFullGraph = async () => {
+    if (!activeCase?.id) return;
+    setIsExpanding(true);
+    try {
+      const [entData, relData] = await Promise.all([
+        fetchCaseEntities(activeCase.id, { page: 1, limit: 500 }),
+        fetchCaseRelationships(activeCase.id, { page: 1, limit: 500 }),
+      ]);
+      const fullNodes = (entData?.items || []).map((ent) => ({
+        id: ent.identifier || ent.id,
+        label: String(ent.entity_type || 'Entity').toLowerCase(),
+        entity_type: ent.entity_type || 'ENTITY',
+        name: ent.name || ent.identifier || ent.id,
+        properties: ent.properties || {},
+      }));
+      const fullEdges = (relData?.items || []).map((rel) => ({
+        id: rel.id,
+        source: String(rel.source || rel.source_entity_id),
+        target: String(rel.target || rel.target_entity_id),
+        relationship: rel.relationship_type || rel.relationship,
+        relationship_type: rel.relationship_type || rel.relationship,
+        classification: rel.classification || rel.properties?.classification || 'OBSERVED',
+        category: rel.category || rel.properties?.category,
+        evidence_source: rel.evidence_source || rel.properties?.evidence_source || rel.properties?.source_artifact,
+        source_artifact: rel.source_artifact || rel.properties?.source_artifact,
+        source_line_reference: rel.source_line_reference || rel.properties?.source_line_reference,
+        timestamp: rel.timestamp || rel.properties?.timestamp,
+        confidence: rel.confidence ?? 0.9,
+        confidence_level: rel.confidence_level || rel.properties?.confidence_level,
+        description: rel.description || rel.properties?.description,
+        derivation_method: rel.derivation_method || rel.properties?.derivation_method,
+        verification_status: rel.verification_status || rel.properties?.verification_status,
+        supporting_evidence: rel.properties?.supporting_evidence || [],
+        supporting_evidence_ids: rel.properties?.supporting_evidence_ids || [],
+      }));
+      if (fullNodes.length > 0) setActiveNodesList(fullNodes);
+      if (fullEdges.length > 0) setActiveEdgesList(fullEdges);
+    } catch (err) {
+      console.error('Failed to load full graph:', err);
+    } finally {
+      setIsExpanding(false);
+    }
+  };
 
   // Real summary counts derived strictly from active backend records
   const summaryStats = useMemo(() => {
@@ -465,9 +516,14 @@ export default function KnowledgeGraphView({ orchestratorResults, activeCase }) 
                   Investigation Knowledge Graph &amp; Entity Correlation
                 </h2>
                 {isSampled && (
-                  <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-950 text-amber-400 border border-amber-800">
-                    SAMPLED VIEW
-                  </span>
+                  <button
+                    type="button"
+                    onClick={handleLoadFullGraph}
+                    disabled={isExpanding}
+                    className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-950 hover:bg-amber-900 text-amber-300 border border-amber-800 cursor-pointer"
+                  >
+                    {isExpanding ? 'LOADING FULL GRAPH...' : `SAMPLED VIEW — LOAD ALL (${totalEntitiesInCase})`}
+                  </button>
                 )}
               </div>
               <p className="text-[11px] text-slate-400 font-sans">
@@ -528,7 +584,43 @@ export default function KnowledgeGraphView({ orchestratorResults, activeCase }) 
           </div>
         </div>
 
+        {/* Domain Switcher: Evidence Connections (entities) vs Supplemental Activity Connections */}
+        <div
+          role="tablist"
+          aria-label="Graph connection domain"
+          className="inline-flex flex-wrap items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800 self-start"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={graphDomain === 'entities'}
+            onClick={() => setGraphDomain('entities')}
+            className={`px-3 py-1.5 rounded-md text-xs font-mono transition-colors ${
+              graphDomain === 'entities'
+                ? 'bg-cyan-950 text-cyan-300 border border-cyan-700/80 font-bold'
+                : 'text-slate-400 hover:text-slate-200 border border-transparent'
+            }`}
+          >
+            Evidence Connections ({totalEntitiesInCase} / {totalRelationshipsInCase})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={graphDomain === 'activities'}
+            onClick={() => setGraphDomain('activities')}
+            className={`px-3 py-1.5 rounded-md text-xs font-mono transition-colors ${
+              graphDomain === 'activities'
+                ? 'bg-cyan-950 text-cyan-300 border border-cyan-700/80 font-bold'
+                : 'text-slate-400 hover:text-slate-200 border border-transparent'
+            }`}
+          >
+            Activity Connections
+          </button>
+        </div>
+
         {/* Summary KPI Strip + Filter Toolbar */}
+        {graphDomain === 'entities' && (
+        <>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
           <div className="bg-slate-950/90 border border-slate-800 rounded-lg px-3 py-2 flex items-center justify-between">
             <span className="text-[10px] font-mono uppercase text-slate-400">Entities</span>
@@ -579,17 +671,13 @@ export default function KnowledgeGraphView({ orchestratorResults, activeCase }) 
               className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-300 font-mono focus:outline-none focus:border-cyan-500"
             >
               <option value="ALL">All Entity Types</option>
-              <option value="USER_ACCOUNT">User Accounts</option>
-              <option value="USER_GROUP">Permission Groups</option>
-              <option value="HOSTNAME">Computers / Hosts</option>
-              <option value="IP_ADDRESS">Network Addresses</option>
-              <option value="SHELL_COMMAND">Recorded Commands</option>
-              <option value="PROCESS_SERVICE">Services / Processes</option>
-              <option value="SOFTWARE_PACKAGE">Installed Packages</option>
-              <option value="HARDWARE_EVENT">USB / Hardware Events</option>
-              <option value="DIRECTORY">Folders / Directories</option>
-              <option value="FILE_ARTIFACT">Files / Artifacts</option>
-              <option value="UID">User IDs</option>
+              {Array.from(new Set(activeNodesList.map((n) => getCanonicalEntityType(n)).filter(Boolean)))
+                .sort()
+                .map((etype) => (
+                  <option key={etype} value={etype}>
+                    {getEntityMeta(etype).friendlyLabel}
+                  </option>
+                ))}
             </select>
           </div>
 
@@ -608,15 +696,24 @@ export default function KnowledgeGraphView({ orchestratorResults, activeCase }) 
             </button>
           </div>
         </div>
+        </>
+        )}
       </div>
 
+      {/* Supplemental Activity Connections View */}
+      {graphDomain === 'activities' && (
+        <ActivityConnectionsPanel activeCase={activeCase} onOpenEvidence={onOpenEvidence} />
+      )}
+
       {/* 2. Main Content Workspace + Right-Side Investigation Explainer Panel */}
+      {graphDomain === 'entities' && (
       <div className="flex flex-col lg:flex-row gap-4 items-stretch">
         <div className="flex-1 min-w-0">
           {viewMode === 'overview' && (
             <KnowledgeGraphOverviewMode
               nodes={filteredRawNodes}
               edges={filteredRawEdges}
+              nodesById={nodesById}
               selectedCategory={selectedCategory}
               onSelectCategory={setSelectedCategory}
               selectedElement={selectedElement}
@@ -651,7 +748,8 @@ export default function KnowledgeGraphView({ orchestratorResults, activeCase }) 
                     onNodeClick={onNodeClick}
                     onEdgeClick={onEdgeClick}
                     fitView
-                    minZoom={0.12}
+                    fitViewOptions={{ padding: 0.25, maxZoom: 0.95 }}
+                    minZoom={0.2}
                     maxZoom={2.5}
                     defaultEdgeOptions={{ animated: false }}
                   >
@@ -697,6 +795,7 @@ export default function KnowledgeGraphView({ orchestratorResults, activeCase }) 
           selectedElement={selectedElement}
           elementType={elementType}
           allEdges={activeEdgesList}
+          nodesById={nodesById}
           onSelectElement={handleSelectElement}
           onClearSelection={() => {
             setSelectedElement(null);
@@ -710,8 +809,10 @@ export default function KnowledgeGraphView({ orchestratorResults, activeCase }) 
             handleSelectElement(node, 'node');
             setViewMode('explore');
           }}
+          onOpenEvidence={onOpenEvidence}
         />
       </div>
+      )}
     </div>
   );
 }

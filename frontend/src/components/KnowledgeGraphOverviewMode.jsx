@@ -13,6 +13,7 @@ import { EntityIcon } from './KnowledgeGraphIcons';
 export default function KnowledgeGraphOverviewMode({
   nodes = [],
   edges = [],
+  nodesById = {},
   selectedCategory,
   onSelectCategory,
   selectedElement,
@@ -20,6 +21,11 @@ export default function KnowledgeGraphOverviewMode({
   onSelectElement,
   onOpenExploreWithCategory
 }) {
+  const resolveNodeLabel = (id) => {
+    const k = String(id || '');
+    const n = nodesById[k];
+    return n ? (n.name || n.id) : k;
+  };
   // Compute real backend counts for each of the 5 investigation categories
   const categoryStats = useMemo(() => {
     return INVESTIGATION_CATEGORIES.map((cat) => {
@@ -169,9 +175,9 @@ export default function KnowledgeGraphOverviewMode({
                   >
                     <div className="flex items-center justify-between gap-2 text-[11px]">
                       <div className="flex items-center gap-1.5 min-w-0 font-mono">
-                        <span className="text-slate-100 font-semibold truncate max-w-[145px]">{edge.source}</span>
+                        <span className="text-slate-100 font-semibold truncate max-w-[145px]" title={resolveNodeLabel(edge.source)}>{resolveNodeLabel(edge.source)}</span>
                         <ArrowRight className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                        <span className="text-cyan-300 font-semibold truncate max-w-[155px]">{edge.target}</span>
+                        <span className="text-cyan-300 font-semibold truncate max-w-[155px]" title={resolveNodeLabel(edge.target)}>{resolveNodeLabel(edge.target)}</span>
                       </div>
                       <span
                         className={`text-[9px] font-mono px-1.5 py-0.5 rounded shrink-0 ${

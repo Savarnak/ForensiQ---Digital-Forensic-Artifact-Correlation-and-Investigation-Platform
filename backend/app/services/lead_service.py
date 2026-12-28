@@ -60,11 +60,31 @@ SYNTHETIC_MOBILE_TYPES = {"CHAT_LOG", "CALL_LOG", "CDR", "GPS_LOG", "SOCIAL_MESS
 
 class LeadService:
     @staticmethod
+    def get_case_profile(
+        case_obj: Optional[Case],
+        evidence_items: List[Dict[str, Any]],
+    ) -> str:
+        """Resolves explicit case profile without silently routing Windows cases into Linux."""
+        from app.parsers.dispatcher import resolve_case_profile
+
+        return resolve_case_profile(
+            case_id=getattr(case_obj, "id", None) if case_obj is not None else None,
+            case_number=getattr(case_obj, "case_number", None) if case_obj is not None else None,
+            explicit_profile=getattr(case_obj, "case_profile", None) if case_obj is not None else None,
+            evidence_items=evidence_items,
+        )
+
+    @staticmethod
     def is_linux_forensic_case(
         case_obj: Optional[Case],
         evidence_items: List[Dict[str, Any]],
     ) -> bool:
         """Determines whether a case represents a Linux forensic dataset."""
+        from app.parsers.dispatcher import CASE_PROFILE_WINDOWS_004
+
+        if LeadService.get_case_profile(case_obj, evidence_items) == CASE_PROFILE_WINDOWS_004:
+            return False
+
         if case_obj is not None:
             if (
                 str(getattr(case_obj, "id", "")) == CASE_003_UUID
@@ -114,6 +134,11 @@ class LeadService:
     ) -> List[Dict[str, Any]]:
         """Generates normalized lead payloads appropriate to the case evidence."""
         if not evidence_items:
+            return []
+
+        from app.parsers.dispatcher import CASE_PROFILE_WINDOWS_004
+        if cls.get_case_profile(case_obj, evidence_items) == CASE_PROFILE_WINDOWS_004:
+            # Never fall back to Linux or synthetic LeadEngine for Windows Case 004
             return []
 
         if cls.is_linux_forensic_case(case_obj, evidence_items):
@@ -336,9 +361,13 @@ class LeadService:
             existing_leads.sort(key=lambda l: (priority_rank.get((l.priority or "MEDIUM").upper(), 9), l.title or ""))
             return existing_leads
 
-        # Non-Linux cases: keep existing DB leads untouched; synthesize only when empty and evidence exists
+        # Non-Linux cases: keep existing DB leads untouched; never run synthetic LeadEngine on Windows Case 004
+        from app.parsers.dispatcher import CASE_PROFILE_WINDOWS_004
         if existing_leads:
             return existing_leads
+
+        if cls.get_case_profile(case_obj, ev_list) == CASE_PROFILE_WINDOWS_004:
+            return []
 
         if not ev_list:
             return []

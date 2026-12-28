@@ -41,6 +41,8 @@ async def plan_tasks_node(state: CaseState) -> CaseState:
         file_type = item.get("file_type", "").upper()
         file_name = item.get("file_name", "evidence")
         evidence_id = item.get("id")
+        if state.case_profile == "WINDOWS_SCHARDT_004" or file_type in ("DISK_IMAGE", "DISK_IMAGE_SEGMENT", "WINDOWS_LNK", "PCAP_CAPTURE", "WINDOWS_REGISTRY_HIVE", "OUTLOOK_EXPRESS_DBX", "IE_INDEX_DAT"):
+            continue
 
         # Helper to append unique task step
         def add_task_if_unique(tool_obj, obj_desc, task_type="GENERAL"):

@@ -100,6 +100,7 @@ async def init_db():
                         {
                             "created_by_id": "VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL",
                             "assigned_investigator_id": "VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL",
+                            "case_profile": "VARCHAR(50)",
                         },
                     )
         except Exception as e:

@@ -55,9 +55,30 @@ async def get_case_timeline(
         for e in evidence_items
     ]
 
+    from app.parsers.dispatcher import CASE_PROFILE_WINDOWS_004
+    case_profile = LeadService.get_case_profile(case_obj, ev_list)
     is_linux = LeadService.is_linux_forensic_case(case_obj, ev_list)
 
-    if is_linux:
+    if case_profile == CASE_PROFILE_WINDOWS_004:
+        # Windows Case 004 must never fall through to Linux or synthetic timeline engines.
+        finding_res = await db.execute(
+            select(Finding).filter(Finding.case_id == case_id, Finding.finding_type == "WINDOWS_TIMELINE_EVENT")
+        )
+        dated = []
+        undated = []
+        for f in finding_res.scalars().all():
+            item = dict(f.content) if isinstance(f.content, dict) else {}
+            if item.get("event_timestamp"):
+                dated.append(item)
+            else:
+                undated.append(item)
+        dated.sort(key=lambda x: str(x.get("event_timestamp") or ""))
+        overlaps, gaps, conflicts = [], [], []
+        summary_msg = (
+            f"Windows profile ({case_profile}): returned {len(dated)} dated and {len(undated)} undated persisted events. "
+            "No Linux or synthetic timeline fallback applied."
+        )
+    elif is_linux:
         recon = ForensicTimelineEngine.reconstruct_from_artifacts(
             evidence_items=ev_list,
             case_id=case_id,
@@ -127,6 +148,7 @@ async def get_case_timeline(
         "status": "success",
         "case_id": case_id,
         "case_number": case_obj.case_number,
+        "case_profile": case_profile,
         "title": case_obj.title,
         "total_events": len(dated) + len(undated),
         "total_dated": len(dated),

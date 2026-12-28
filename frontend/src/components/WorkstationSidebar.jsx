@@ -11,15 +11,17 @@ import {
   Sparkles,
   BookOpen
 } from 'lucide-react';
+import { formatCaseDisplayLabel } from '../utils/investigationExplainer';
 
 export const WORKSTATION_NAV_ITEMS = [
   { id: 'overview', label: 'Investigation Briefing', icon: LayoutDashboard },
   { id: 'story', label: 'Investigation Story', icon: BookOpen },
-  { id: 'evidence', label: 'Evidence Explainer', icon: Database },
+  { id: 'evidence', label: 'Evidence Vault', icon: Database },
   { id: 'agent', label: 'Agent Activity Monitor', icon: Cpu },
   { id: 'graph', label: 'Knowledge Graph', icon: Share2 },
   { id: 'timeline', label: 'Forensic Timeline', icon: Clock },
   { id: 'leads', label: 'Leads & Inquiries', icon: Lightbulb },
+  { id: 'anomalies', label: 'Anomalies', icon: Sparkles },
   { id: 'audit', label: 'Audit Trail', icon: FileCheck },
 ];
 
@@ -30,58 +32,87 @@ export default function WorkstationSidebar({
   activeCase,
   onSelectCase,
   onActivateCase003,
-  isActivating = false
+  onActivateCase004,
+  isActivating = false,
+  isActivating004 = false
 }) {
+  const isCase003 = activeCase?.case_number === 'CASE-2026-UBUNTU-BENCHMARK-003';
+  const isCase004 = activeCase?.case_number === 'CASE-2004-NIST-SCHARDT-004';
+  const isWindows = activeCase?.case_profile === 'WINDOWS_SCHARDT_004' || isCase004;
+  const datasetLabel = isWindows ? 'Windows (SCHARDT)' : isCase003 ? 'Ubuntu ext4' : (activeCase?.case_profile || 'Standard');
+
   return (
     <aside className="w-64 bg-slate-950 border-r border-slate-800 flex flex-col shrink-0 select-none">
-      {/* Case Selector Dropdown & Benchmark Fast-Activator */}
+      {/* Case Selector Dropdown & Benchmark Fast-Activators */}
       <div className="p-3.5 border-b border-slate-800 space-y-2.5">
         <div className="flex items-center justify-between">
           <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 font-semibold flex items-center gap-1.5">
             <FolderOpen className="w-3.5 h-3.5 text-cyan-400" />
             Investigation Case
           </span>
-          {activeCase?.case_number === 'CASE-2026-UBUNTU-BENCHMARK-003' && (
-            <span className="text-[9px] font-mono text-cyan-300 bg-cyan-950 px-1.5 py-0.2 rounded border border-cyan-800">
-              BENCHMARK
+          {(isCase003 || isCase004) && (
+            <span className={`text-[9px] font-mono px-1.5 py-0.2 rounded border ${
+              isCase004
+                ? 'text-indigo-300 bg-indigo-950 border-indigo-800'
+                : 'text-cyan-300 bg-cyan-950 border-cyan-800'
+            }`}>
+              {isCase004 ? 'WINDOWS' : 'LINUX'}
             </span>
           )}
         </div>
 
         <select
+          aria-label="Select investigation case"
           value={activeCase?.id || ''}
           onChange={(e) => {
             const found = cases.find((c) => c.id === e.target.value);
             if (found) onSelectCase(found);
           }}
-          className="w-full bg-slate-900 border border-slate-700/80 rounded px-2.5 py-1.5 text-xs text-slate-200 font-mono focus:outline-none focus:border-cyan-500"
+          className="w-full bg-slate-900 border border-slate-700/80 rounded px-2.5 py-1.5 text-[11px] text-slate-200 font-sans focus:outline-none focus:border-cyan-500 truncate"
         >
           {cases.map((c) => (
             <option key={c.id} value={c.id}>
-              {c.case_number}
+              {formatCaseDisplayLabel(c)}
             </option>
           ))}
         </select>
 
-        {/* Quick-Load Benchmark Case-003 Action */}
-        <button
-          onClick={onActivateCase003}
-          disabled={isActivating || activeCase?.case_number === 'CASE-2026-UBUNTU-BENCHMARK-003'}
-          className={`w-full flex items-center justify-center space-x-1.5 text-[11px] font-mono py-1 px-2 rounded border transition-colors ${
-            activeCase?.case_number === 'CASE-2026-UBUNTU-BENCHMARK-003'
-              ? 'bg-slate-900 text-slate-500 border-slate-800 cursor-default'
-              : 'bg-cyan-950/70 hover:bg-cyan-900 text-cyan-300 border-cyan-700/60 shadow-sm'
-          }`}
-        >
-          <Sparkles className="w-3 h-3 text-cyan-400" />
-          <span>
-            {activeCase?.case_number === 'CASE-2026-UBUNTU-BENCHMARK-003'
-              ? 'CASE-003 ACTIVE'
-              : isActivating
-              ? 'ACTIVATING...'
-              : 'LOAD CASE-003 BENCHMARK'}
-          </span>
-        </button>
+        {/* Quick-Load Benchmark Actions */}
+        <div className="space-y-1.5">
+          <button
+            onClick={onActivateCase003}
+            disabled={isActivating || isCase003}
+            title="Case 003 – Linux (Ubuntu Benchmark)"
+            className={`w-full flex items-center justify-center space-x-1.5 text-[10px] font-sans font-semibold py-1.5 px-2 rounded border transition-colors text-left ${
+              isCase003
+                ? 'bg-slate-900 text-cyan-300 border-cyan-800/70 cursor-default'
+                : 'bg-cyan-950/60 hover:bg-cyan-900 text-cyan-200 border-cyan-700/60 shadow-sm'
+            }`}
+          >
+            <Sparkles className="w-3 h-3 text-cyan-400 shrink-0" />
+            <span className="truncate">
+              {isActivating ? 'Activating Case 003...' : 'Case 003 – Linux (Ubuntu Benchmark)'}
+            </span>
+          </button>
+
+          {onActivateCase004 && (
+            <button
+              onClick={onActivateCase004}
+              disabled={isActivating004 || isCase004}
+              title="Case 004 – Windows (NIST SCHARDT)"
+              className={`w-full flex items-center justify-center space-x-1.5 text-[10px] font-sans font-semibold py-1.5 px-2 rounded border transition-colors text-left ${
+                isCase004
+                  ? 'bg-slate-900 text-indigo-200 border-indigo-800/70 cursor-default'
+                  : 'bg-indigo-950/60 hover:bg-indigo-900 text-indigo-200 border-indigo-700/60 shadow-sm'
+              }`}
+            >
+              <Sparkles className="w-3 h-3 text-indigo-400 shrink-0" />
+              <span className="truncate">
+                {isActivating004 ? 'Activating Case 004...' : 'Case 004 – Windows (NIST SCHARDT)'}
+              </span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Primary Navigation Menu */}
@@ -124,7 +155,7 @@ export default function WorkstationSidebar({
         </div>
         <div className="flex justify-between">
           <span>DATASET:</span>
-          <span className="text-slate-400">Ubuntu ext4</span>
+          <span className="text-slate-400">{datasetLabel}</span>
         </div>
         <div className="flex justify-between">
           <span>INTEGRITY:</span>

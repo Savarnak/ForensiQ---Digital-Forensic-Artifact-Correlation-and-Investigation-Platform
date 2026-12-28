@@ -57,7 +57,10 @@ def _build_prod_cors_test_app(allowed_origins_csv: str) -> FastAPI:
     return test_app
 
 
-def test_production_startup_fail_closed_configuration():
+def test_production_startup_fail_closed_configuration(monkeypatch):
+    # Isolate test from any JWT/env variables leaked by earlier modules
+    for env_key in ("JWT_SECRET_KEY", "DATABASE_URL", "ALLOWED_ORIGINS", "DEBUG", "ENV"):
+        monkeypatch.delenv(env_key, raising=False)
     # Missing / default / weak JWT secret must fail startup in production
     with pytest.raises(ValueError, match="JWT_SECRET_KEY"):
         Settings(
