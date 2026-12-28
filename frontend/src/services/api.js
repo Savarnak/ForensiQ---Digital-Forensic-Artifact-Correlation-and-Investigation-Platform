@@ -341,3 +341,89 @@ export async function requestAnalysisLead(leadId, investigatorId, reason) {
   });
   return parseJsonResponse(res, 'Request analysis failed');
 }
+
+// --- Audio Forensics API Helpers ---
+
+export async function fetchAudioModelsStatus() {
+  const res = await authFetch(`${API_BASE}/audio/models/status`);
+  return parseJsonResponse(res, 'Failed to fetch audio model status');
+}
+
+export async function fetchCaseAudioArtifacts(caseId) {
+  const res = await authFetch(`${API_BASE}/audio/cases/${caseId}/artifacts`);
+  return parseJsonResponse(res, 'Failed to fetch audio artifacts');
+}
+
+export async function uploadAudioEvidence(caseId, file) {
+  const formData = new FormData();
+  formData.append('case_id', caseId);
+  formData.append('file', file);
+  const res = await authFetch(`${API_BASE}/audio/upload`, {
+    method: 'POST',
+    body: formData,
+  });
+  return parseJsonResponse(res, 'Failed to upload audio evidence');
+}
+
+export async function analyzeAudioEvidence(payload) {
+  const res = await authFetch(`${API_BASE}/audio/analyze`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonResponse(res, 'Audio analysis failed');
+}
+
+export async function transcribeAudioEvidence(evidenceId, languageHint = null) {
+  const res = await authFetch(`${API_BASE}/audio/transcribe`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ evidence_id: evidenceId, language_hint: languageHint || null }),
+  });
+  return parseJsonResponse(res, 'Audio transcription failed');
+}
+
+export async function diarizeAudioEvidence(evidenceId) {
+  const res = await authFetch(`${API_BASE}/audio/diarize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ evidence_id: evidenceId }),
+  });
+  return parseJsonResponse(res, 'Speaker diarization failed');
+}
+
+export async function classifyAudioEvidence(evidenceId, eventThreshold = null) {
+  const res = await authFetch(`${API_BASE}/audio/classify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ evidence_id: evidenceId, event_threshold: eventThreshold }),
+  });
+  return parseJsonResponse(res, 'Audio event classification failed');
+}
+
+export async function fetchAudioResults(evidenceId) {
+  const res = await authFetch(`${API_BASE}/audio/${evidenceId}/results`);
+  return parseJsonResponse(res, 'Failed to fetch audio results');
+}
+
+export async function fetchAudioReport(evidenceId) {
+  const res = await authFetch(`${API_BASE}/audio/${evidenceId}/report`);
+  return parseJsonResponse(res, 'Failed to export audio report');
+}
+
+export async function fetchAudioStreamBlob(evidenceId) {
+  const res = await authFetch(`${API_BASE}/audio/${evidenceId}/stream`);
+  if (!res.ok) {
+    throw new Error(`Failed to stream audio (${res.status})`);
+  }
+  return res.blob();
+}
+
+export async function reviewAudioCorrelation(correlationId, status, reviewerNotes = '') {
+  const res = await authFetch(`${API_BASE}/audio/correlations/${correlationId}/review`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status, reviewer_notes: reviewerNotes }),
+  });
+  return parseJsonResponse(res, 'Failed to submit correlation review');
+}

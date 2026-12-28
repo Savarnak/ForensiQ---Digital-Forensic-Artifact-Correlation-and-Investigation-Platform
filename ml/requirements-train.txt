@@ -1,0 +1,33 @@
+# ForensiQ Audio Forensics — Training Dependencies (Google Colab T4 / GPU Environment)
+# Keep separate from lightweight backend/requirements.txt so web API deployment stays lean.
+
+# Core Deep Learning (Colab already provides matching CUDA builds of torch/torchaudio)
+torch>=2.2.0
+torchaudio>=2.2.0
+
+# Transformers & Parameter-Efficient Fine-Tuning
+transformers>=4.44.0
+accelerate>=0.34.0
+peft>=0.12.0
+datasets>=2.20.0,<4.0.0
+safetensors>=0.4.3
+
+# Audio Processing & I/O
+librosa>=0.10.2
+soundfile>=0.12.1
+scipy>=1.12.0
+numpy>=1.26.0
+soxr>=0.3.7
+
+# Evaluation & Reporting
+jiwer>=3.0.4
+scikit-learn>=1.4.0
+matplotlib>=3.8.0
+seaborn>=0.13.0
+pandas>=2.2.0
+psutil>=5.9.8
+
+# Optional Speaker Diarization (install only if running pyannote / speechbrain diarization)
+# pyannote.audio>=3.3.2
+# speechbrain>=1.0.0
+# pyannote.metrics>=3.2.1

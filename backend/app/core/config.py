@@ -91,6 +91,23 @@ class Settings(BaseSettings):
     S3_ACCESS_KEY_ID: Optional[str] = None
     S3_SECRET_ACCESS_KEY: Optional[str] = None
 
+    # Audio Forensics Module Settings
+    AUDIO_MODELS_ROOT: str = str(PROJECT_ROOT / "models")
+    AUDIO_MAX_FILE_SIZE_BYTES: int = 50 * 1024 * 1024  # 50 MB
+    AUDIO_MAX_DURATION_SEC: float = 1800.0  # 30 minutes
+    AUDIO_TARGET_SAMPLE_RATE: int = 16000
+    AUDIO_ASR_BACKEND: str = "auto"  # local_checkpoint | huggingface | auto | disabled
+    AUDIO_ASR_MODEL_PATH: str = str(PROJECT_ROOT / "models" / "asr" / "checkpoints" / "latest")
+    AUDIO_ASR_TOKENIZER_PATH: str = str(PROJECT_ROOT / "models" / "asr" / "tokenizer")
+    AUDIO_ASR_BASE_MODEL: str = "openai/whisper-small"
+    AUDIO_DIARIZATION_BACKEND: str = "auto"  # pyannote | speechbrain_vad | auto | disabled
+    AUDIO_DIARIZATION_MODEL_ID: str = "pyannote/speaker-diarization-3.1"
+    AUDIO_EVENT_BACKEND: str = "auto"  # local_checkpoint | huggingface | yamnet | auto | disabled
+    AUDIO_EVENT_MODEL_PATH: str = str(PROJECT_ROOT / "models" / "audio_classification" / "checkpoints" / "latest")
+    AUDIO_EVENT_BASE_MODEL: str = "MIT/ast-finetuned-audioset-10-10-0.4593"
+    AUDIO_EVENT_THRESHOLD: float = 0.35
+    HF_TOKEN: Optional[str] = None
+
     # Authentication & JWT Settings
     JWT_SECRET_KEY: str = Field(default=DEFAULT_DEV_JWT_SECRET, description="JWT HMAC secret key")
     JWT_ALGORITHM: str = "HS256"
