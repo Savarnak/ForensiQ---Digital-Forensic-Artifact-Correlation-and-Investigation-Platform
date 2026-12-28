@@ -10,6 +10,7 @@ from app.models.run import InvestigationRun
 from app.models.audit import AuditEvent, AuditLog
 from app.models.lead import Lead, LeadStatus
 from app.models.user import User, UserRole
+from app.models.audio_evidence import AudioAnalysis, AudioCorrelation
 
 __all__ = [
     "Base",
@@ -27,5 +28,7 @@ __all__ = [
     "AuditEvent",
     "AuditLog",
     "Lead",
-    "LeadStatus"
+    "LeadStatus",
+    "AudioAnalysis",
+    "AudioCorrelation",
 ]

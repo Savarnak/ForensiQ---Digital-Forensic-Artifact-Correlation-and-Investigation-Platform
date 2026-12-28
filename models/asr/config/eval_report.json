@@ -1,0 +1,64 @@
+{
+  "baseline": {
+    "model": "openai/whisper-small",
+    "device": "cuda",
+    "samples_evaluated": 300,
+    "wer": 0.5971,
+    "cer": 0.2885,
+    "per_language": {
+      "en": {
+        "samples": 100,
+        "wer": 0.2593,
+        "cer": 0.0713
+      },
+      "hi": {
+        "samples": 100,
+        "wer": 0.7033,
+        "cer": 0.3898
+      },
+      "ta": {
+        "samples": 100,
+        "wer": 0.8707,
+        "cer": 0.3815
+      }
+    },
+    "total_audio_sec": 3439.8,
+    "total_inference_sec": 464.75,
+    "rtf": 0.1351,
+    "model_size_mb": null,
+    "gpu_peak_mem_mb": 1590.27
+  },
+  "finetuned": {
+    "model": "/content/drive/MyDrive/ForensiQ_Audio/models/asr/whisper_small_lora/best_merged",
+    "device": "cuda",
+    "samples_evaluated": 300,
+    "wer": 0.3849,
+    "cer": 0.1433,
+    "per_language": {
+      "en": {
+        "samples": 100,
+        "wer": 0.0783,
+        "cer": 0.0316
+      },
+      "hi": {
+        "samples": 100,
+        "wer": 0.4749,
+        "cer": 0.1817
+      },
+      "ta": {
+        "samples": 100,
+        "wer": 0.6435,
+        "cer": 0.2032
+      }
+    },
+    "total_audio_sec": 3439.8,
+    "total_inference_sec": 439.42,
+    "rtf": 0.1277,
+    "model_size_mb": 464.88,
+    "gpu_peak_mem_mb": 1601.31
+  },
+  "delta": {
+    "wer_change": -0.2122,
+    "cer_change": -0.1452
+  }
+}

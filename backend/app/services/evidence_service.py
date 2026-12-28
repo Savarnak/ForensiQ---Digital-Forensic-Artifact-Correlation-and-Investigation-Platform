@@ -25,7 +25,8 @@ MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024
 ALLOWED_EXTENSIONS = {
     ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tiff", ".webp",
     ".json", ".csv", ".tsv", ".txt", ".log", ".pdf",
-    ".eml", ".msg", ".pcap", ".pcapng", ".bin", ".dat"
+    ".eml", ".msg", ".pcap", ".pcapng", ".bin", ".dat",
+    ".wav", ".mp3", ".flac", ".ogg", ".opus", ".m4a", ".aac"
 }
 
 ALLOWED_FILE_TYPES = {

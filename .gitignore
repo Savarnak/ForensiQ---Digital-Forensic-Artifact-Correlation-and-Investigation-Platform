@@ -1,4 +1,4 @@
-﻿# Environment files and secrets
+# Environment files and secrets
 .env
 .env.*
 !.env.example
@@ -32,6 +32,22 @@ dist/
 *.pkl
 *.pickle
 *.joblib
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.tflite
+/models/asr/checkpoints/*
+!/models/asr/checkpoints/.gitkeep
+/models/asr/tokenizer/*
+!/models/asr/tokenizer/.gitkeep
+/models/diarization/checkpoints/*
+!/models/diarization/checkpoints/.gitkeep
+/models/audio_classification/checkpoints/*
+!/models/audio_classification/checkpoints/.gitkeep
+/ml/data/
+/ml/outputs/
 # Credentials and private keys
 *.pem
 *.key

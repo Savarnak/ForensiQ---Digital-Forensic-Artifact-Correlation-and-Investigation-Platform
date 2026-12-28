@@ -1,0 +1,14 @@
+{
+  "primary_model": "pyannote/speaker-diarization-3.1",
+  "fallback_embedding_model": "speechbrain/spkrec-ecapa-voxceleb",
+  "sample_rate": 16000,
+  "anonymous_label_prefix": "Speaker",
+  "collar_sec": 0.25,
+  "skip_overlap_for_strict_der": false,
+  "vad_energy_threshold_db": -35.0,
+  "min_segment_duration_sec": 0.4,
+  "merge_gap_sec": 0.3,
+  "clustering_distance_threshold": 0.55,
+  "similarity_warning_threshold": 0.72,
+  "forensic_disclaimer": "Speaker labels represent anonymous acoustic clusters only, not confirmed real-world identities. Cross-recording similarity requires independent forensic validation."
+}

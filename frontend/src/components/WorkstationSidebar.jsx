@@ -9,7 +9,8 @@ import {
   FileCheck,
   FolderOpen,
   Sparkles,
-  BookOpen
+  BookOpen,
+  Mic
 } from 'lucide-react';
 import { formatCaseDisplayLabel } from '../utils/investigationExplainer';
 
@@ -17,6 +18,7 @@ export const WORKSTATION_NAV_ITEMS = [
   { id: 'overview', label: 'Investigation Briefing', icon: LayoutDashboard },
   { id: 'story', label: 'Investigation Story', icon: BookOpen },
   { id: 'evidence', label: 'Evidence Vault', icon: Database },
+  { id: 'audio', label: 'Audio Forensics', icon: Mic },
   { id: 'agent', label: 'Agent Activity Monitor', icon: Cpu },
   { id: 'graph', label: 'Knowledge Graph', icon: Share2 },
   { id: 'timeline', label: 'Forensic Timeline', icon: Clock },

@@ -8,6 +8,7 @@ import WorkstationSidebar from './components/WorkstationSidebar';
 import InvestigationOverview from './components/InvestigationOverview';
 import InvestigationStory from './components/InvestigationStory';
 import EvidenceVault from './components/EvidenceVault';
+import AudioForensicsView from './components/AudioForensicsView';
 import AgentActivity from './components/AgentActivity';
 import KnowledgeGraphView from './components/KnowledgeGraphView';
 import TimelineView from './components/TimelineView';
@@ -35,6 +36,7 @@ const VALID_WORKSTATION_TABS = [
   'overview',
   'story',
   'evidence',
+  'audio',
   'agent',
   'graph',
   'timeline',
@@ -395,6 +397,12 @@ export default function App() {
               onClearFocusedEvidence={() => setFocusedEvidenceRef(null)}
               initialVisualGroup={focusedVisualGroup}
               onClearInitialVisualGroup={() => setFocusedVisualGroup('ALL')}
+            />
+          )}
+
+          {activeTab === 'audio' && (
+            <AudioForensicsView
+              activeCase={activeCase}
             />
           )}
 

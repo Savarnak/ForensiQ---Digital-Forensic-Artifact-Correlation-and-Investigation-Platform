@@ -1,0 +1,33 @@
+{
+  "model_name": "MIT/ast-finetuned-audioset-10-10-0.4593",
+  "task": "forensic_audio_event_classification",
+  "seed": 42,
+  "sample_rate": 16000,
+  "clip_duration_sec": 10.0,
+  "hop_duration_sec": 5.0,
+  "multi_label": true,
+  "classes": [
+    "glass_breaking_pattern",
+    "alarm_or_siren_pattern",
+    "gunshot_like_impulse",
+    "explosion_like_impulse",
+    "vehicle_sound",
+    "human_shouting_or_screaming",
+    "footsteps",
+    "background_conversation",
+    "environmental_noise",
+    "other_or_unclassified_sound"
+  ],
+  "default_threshold": 0.35,
+  "per_device_train_batch_size": 8,
+  "per_device_eval_batch_size": 8,
+  "gradient_accumulation_steps": 2,
+  "learning_rate": 5e-5,
+  "warmup_ratio": 0.1,
+  "weight_decay": 0.01,
+  "num_train_epochs": 10,
+  "fp16": true,
+  "freeze_backbone_epochs": 2,
+  "augment_prob": 0.6,
+  "save_total_limit": 2
+}
