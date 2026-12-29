@@ -105,12 +105,20 @@ class Settings(BaseSettings):
     AUDIO_MAX_FILE_SIZE_BYTES: int = 50 * 1024 * 1024  # 50 MB
     AUDIO_MAX_DURATION_SEC: float = 1800.0  # 30 minutes
     AUDIO_TARGET_SAMPLE_RATE: int = 16000
+    AUDIO_RUNTIME_PYTHON: str = str(PROJECT_ROOT / "backend" / "venv-audio" / "Scripts" / "python.exe")
+    AUDIO_DIARIZATION_RUNTIME_PYTHON: str = str(PROJECT_ROOT / "backend" / "venv-diarization-v4" / "Scripts" / "python.exe")
+    AUDIO_ALLOW_PRETRAINED_FALLBACK: bool = False
+    AUDIO_SUBPROCESS_INTEGRATION_ENABLED: bool = False
+    AUDIO_MEMORY_RECOVERY_TIMEOUT_SEC: float = Field(default=10.0, ge=0.0, le=60.0)
+    AUDIO_MEMORY_POLL_INTERVAL_SEC: float = Field(default=0.5, gt=0.0, le=5.0)
     AUDIO_ASR_BACKEND: str = "auto"  # local_checkpoint | huggingface | auto | disabled
     AUDIO_ASR_MODEL_PATH: str = str(PROJECT_ROOT / "models" / "asr" / "checkpoints" / "latest")
     AUDIO_ASR_TOKENIZER_PATH: str = str(PROJECT_ROOT / "models" / "asr" / "tokenizer")
     AUDIO_ASR_BASE_MODEL: str = "openai/whisper-small"
-    AUDIO_DIARIZATION_BACKEND: str = "auto"  # pyannote | speechbrain_vad | auto | disabled
-    AUDIO_DIARIZATION_MODEL_ID: str = "pyannote/speaker-diarization-3.1"
+    AUDIO_DIARIZATION_BACKEND: str = "auto"  # pyannote_community_1_safe | pyannote | speechbrain_vad | auto | disabled
+    AUDIO_DIARIZATION_MODEL_ID: str = "pyannote/speaker-diarization-community-1"
+    AUDIO_DIARIZATION_SAFE_MODEL_PATH: str = str(PROJECT_ROOT / "models" / "diarization" / "checkpoints" / "community_1_safe")
+    AUDIO_DIARIZATION_PLDA_PATH: str = str(PROJECT_ROOT / "models" / "diarization" / "checkpoints" / "community_1" / "plda")
     AUDIO_EVENT_BACKEND: str = "auto"  # local_checkpoint | huggingface | yamnet | auto | disabled
     AUDIO_EVENT_MODEL_PATH: str = str(PROJECT_ROOT / "models" / "audio_classification" / "checkpoints" / "latest")
     AUDIO_EVENT_BASE_MODEL: str = "MIT/ast-finetuned-audioset-10-10-0.4593"

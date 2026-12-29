@@ -40,6 +40,8 @@ export default function WorkstationSidebar({
 }) {
   const isCase003 = activeCase?.case_number === 'CASE-2026-UBUNTU-BENCHMARK-003';
   const isCase004 = activeCase?.case_number === 'CASE-2004-NIST-SCHARDT-004';
+  const hasAuthorizedCase003 = cases.some((c) => c.case_number === 'CASE-2026-UBUNTU-BENCHMARK-003');
+  const hasAuthorizedCase004 = cases.some((c) => c.case_number === 'CASE-2004-NIST-SCHARDT-004');
   const isWindows = activeCase?.case_profile === 'WINDOWS_SCHARDT_004' || isCase004;
   const datasetLabel = isWindows ? 'Windows (SCHARDT)' : isCase003 ? 'Ubuntu ext4' : (activeCase?.case_profile || 'Standard');
 
@@ -79,42 +81,46 @@ export default function WorkstationSidebar({
           ))}
         </select>
 
-        {/* Quick-Load Benchmark Actions */}
-        <div className="space-y-1.5">
-          <button
-            onClick={onActivateCase003}
-            disabled={isActivating || isCase003}
-            title="Case 003 – Linux (Ubuntu Benchmark)"
-            className={`w-full flex items-center justify-center space-x-1.5 text-[10px] font-sans font-semibold py-1.5 px-2 rounded border transition-colors text-left ${
-              isCase003
-                ? 'bg-slate-900 text-cyan-300 border-cyan-800/70 cursor-default'
-                : 'bg-cyan-950/60 hover:bg-cyan-900 text-cyan-200 border-cyan-700/60 shadow-sm'
-            }`}
-          >
-            <Sparkles className="w-3 h-3 text-cyan-400 shrink-0" />
-            <span className="truncate">
-              {isActivating ? 'Activating Case 003...' : 'Case 003 – Linux (Ubuntu Benchmark)'}
-            </span>
-          </button>
+        {/* Quick-Load Benchmark Actions (shown only when authorized in case list) */}
+        {(hasAuthorizedCase003 && onActivateCase003) || (hasAuthorizedCase004 && onActivateCase004) ? (
+          <div className="space-y-1.5">
+            {hasAuthorizedCase003 && onActivateCase003 && (
+              <button
+                onClick={onActivateCase003}
+                disabled={isActivating || isCase003}
+                title="Case 003 – Linux (Ubuntu Benchmark)"
+                className={`w-full flex items-center justify-center space-x-1.5 text-[10px] font-sans font-semibold py-1.5 px-2 rounded border transition-colors text-left ${
+                  isCase003
+                    ? 'bg-slate-900 text-cyan-300 border-cyan-800/70 cursor-default'
+                    : 'bg-cyan-950/60 hover:bg-cyan-900 text-cyan-200 border-cyan-700/60 shadow-sm'
+                }`}
+              >
+                <Sparkles className="w-3 h-3 text-cyan-400 shrink-0" />
+                <span className="truncate">
+                  {isActivating ? 'Activating Case 003...' : 'Case 003 – Linux (Ubuntu Benchmark)'}
+                </span>
+              </button>
+            )}
 
-          {onActivateCase004 && (
-            <button
-              onClick={onActivateCase004}
-              disabled={isActivating004 || isCase004}
-              title="Case 004 – Windows (NIST SCHARDT)"
-              className={`w-full flex items-center justify-center space-x-1.5 text-[10px] font-sans font-semibold py-1.5 px-2 rounded border transition-colors text-left ${
-                isCase004
-                  ? 'bg-slate-900 text-indigo-200 border-indigo-800/70 cursor-default'
-                  : 'bg-indigo-950/60 hover:bg-indigo-900 text-indigo-200 border-indigo-700/60 shadow-sm'
-              }`}
-            >
-              <Sparkles className="w-3 h-3 text-indigo-400 shrink-0" />
-              <span className="truncate">
-                {isActivating004 ? 'Activating Case 004...' : 'Case 004 – Windows (NIST SCHARDT)'}
-              </span>
-            </button>
-          )}
-        </div>
+            {hasAuthorizedCase004 && onActivateCase004 && (
+              <button
+                onClick={onActivateCase004}
+                disabled={isActivating004 || isCase004}
+                title="Case 004 – Windows (NIST SCHARDT)"
+                className={`w-full flex items-center justify-center space-x-1.5 text-[10px] font-sans font-semibold py-1.5 px-2 rounded border transition-colors text-left ${
+                  isCase004
+                    ? 'bg-slate-900 text-indigo-200 border-indigo-800/70 cursor-default'
+                    : 'bg-indigo-950/60 hover:bg-indigo-900 text-indigo-200 border-indigo-700/60 shadow-sm'
+                }`}
+              >
+                <Sparkles className="w-3 h-3 text-indigo-400 shrink-0" />
+                <span className="truncate">
+                  {isActivating004 ? 'Activating Case 004...' : 'Case 004 – Windows (NIST SCHARDT)'}
+                </span>
+              </button>
+            )}
+          </div>
+        ) : null}
       </div>
 
       {/* Primary Navigation Menu */}

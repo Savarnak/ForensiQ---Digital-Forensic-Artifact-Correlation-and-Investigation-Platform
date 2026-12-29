@@ -148,13 +148,16 @@ async def test_new_audit_generators_use_forensiq_actors(memory_db: AsyncSession)
 
 
 @pytest.mark.asyncio
-async def test_case003_audit_api_preserves_history_and_exposes_forensiq_display():
-    async with AsyncSessionLocal() as db:
-        res = await db.execute(select(AuditEvent).filter(AuditEvent.case_id == CASE_003_ID))
-        db_events = res.scalars().all()
-        if not db_events:
-            pytest.skip("CASE-003 audit records not present in local DB")
-        db_actors_by_id = {e.id: e.actor for e in db_events}
+async def test_case003_audit_api_preserves_history_and_exposes_forensiq_display(tmp_path):
+    """Isolated synthetic contract test verifying legacy unchained ARGUS_* + chained FORENSIQ_* audit records."""
+    from datetime import datetime, timedelta
+    from app.core.database import get_db
+
+    db_path = tmp_path / "test_audit_branding_isolated.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}", future=True)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_factory = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
 
     mock_admin = User(
         id="readonly-audit-verifier",
@@ -164,16 +167,67 @@ async def test_case003_audit_api_preserves_history_and_exposes_forensiq_display(
         role=UserRole.ADMIN,
         is_active=True,
     )
+    t0 = datetime(2026, 12, 1, 10, 0, 0)
+    db_actors_by_id = {}
+
+    async with session_factory() as db:
+        db.add(mock_admin)
+        db.add(Case(id=CASE_003_ID, case_number="CASE-AUDIT-SYNTH-003", title="Isolated Audit Branding Case"))
+        await db.flush()
+
+        # 2 legacy unchained ARGUS_* records
+        for idx in range(2):
+            ev = AuditEvent(
+                id=f"legacy-ev-{idx}",
+                case_id=CASE_003_ID,
+                event_type="LEGACY_ACTION",
+                actor="ARGUS_LANGGRAPH_ORCHESTRATOR" if idx == 0 else "ARGUS_SYSTEM",
+                details={"synthetic": True, "idx": idx},
+                timestamp=t0 + timedelta(seconds=idx),
+                previous_hash=None,
+                current_hash="",
+                sequence_number=0,
+            )
+            db.add(ev)
+            db_actors_by_id[ev.id] = ev.actor
+        await db.flush()
+
+        # 2 chained FORENSIQ_* records
+        ev1 = await AuditService.record_event(
+            db=db,
+            case_id=CASE_003_ID,
+            event_type="INVESTIGATION_STARTED",
+            actor="FORENSIQ_SYSTEM",
+            details={"step": 1},
+            timestamp=t0 + timedelta(seconds=10),
+        )
+        ev2 = await AuditService.record_event(
+            db=db,
+            case_id=CASE_003_ID,
+            event_type="INVESTIGATION_COMPLETED",
+            actor="FORENSIQ_LANGGRAPH_ORCHESTRATOR",
+            details={"step": 2},
+            timestamp=t0 + timedelta(seconds=20),
+        )
+        db_actors_by_id[ev1.id] = ev1.actor
+        db_actors_by_id[ev2.id] = ev2.actor
+        await db.commit()
+
+    async def _override_get_db():
+        async with session_factory() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = _override_get_db
     app.dependency_overrides[get_current_user] = lambda: mock_admin
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             verify_res = await client.get(f"/api/cases/{CASE_003_ID}/audit/verify")
             assert verify_res.status_code == 200
             verify_data = verify_res.json()
-            assert verify_data["total_records"] == len(db_events) == 213
-            assert verify_data["legacy_unchained_records"] == 186
-            assert verify_data["chained_records"] == 27
-            assert verify_data["valid_chained_records"] == 27
+            assert verify_data["total_records"] == 4
+            assert verify_data["legacy_unchained_records"] == 2
+            assert verify_data["chained_records"] == 2
+            assert verify_data["valid_chained_records"] == 2
             assert verify_data["sequence_errors"] == 0
             assert verify_data["linkage_errors"] == 0
             assert verify_data["hash_mismatches"] == 0
@@ -184,7 +238,7 @@ async def test_case003_audit_api_preserves_history_and_exposes_forensiq_display(
             audit_res = await client.get(f"/api/cases/{CASE_003_ID}/audit")
             assert audit_res.status_code == 200
             events = audit_res.json()
-            assert len(events) == len(db_events)
+            assert len(events) == 4
             legacy_count = 0
             for ev in events:
                 assert ev["actor"] == db_actors_by_id[ev["id"]]
@@ -194,9 +248,11 @@ async def test_case003_audit_api_preserves_history_and_exposes_forensiq_display(
                     legacy_count += 1
                     assert ev["is_legacy_actor"] is True
                     assert ev["display_actor"].startswith("FORENSIQ_")
-            assert legacy_count >= 1
+            assert legacy_count == 2
     finally:
+        app.dependency_overrides.pop(get_db, None)
         app.dependency_overrides.pop(get_current_user, None)
+        await engine.dispose()
 
 
 @pytest.mark.asyncio

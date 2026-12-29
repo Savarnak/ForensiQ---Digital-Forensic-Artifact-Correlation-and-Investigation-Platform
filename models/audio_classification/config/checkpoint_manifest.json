@@ -1,0 +1,55 @@
+{
+  "schema_version": "m8c.6f1.v1",
+  "generated_at_utc": "2026-12-29T14:16:00+00:00",
+  "model_id": "MIT/ast-finetuned-audioset-10-10-0.4593",
+  "model_provenance": "fine_tuned",
+  "architecture": "ASTForAudioClassification (10 forensic classes, F32)",
+  "required_runtime": "backend/venv-audio (Python 3.12, CPU-only, torch/transformers/safetensors/soundfile)",
+  "validation_date": "2026-12-29",
+  "evaluation_report_ref": "models/audio_classification/config/eval_report.json",
+  "benchmark_summary": {
+    "dataset": "ESC-50 test split (400 samples)",
+    "macro_f1": 0.7958,
+    "micro_f1": 0.9282,
+    "failures": 0
+  },
+  "training_metadata_available": false,
+  "known_limitations": [
+    "Evaluated on ESC-50 400-sample test split (macro F1 0.7958, micro F1 0.9282).",
+    "Subprocess worker orchestration into FastAPI API is not yet wired.",
+    "Original training_metadata.json is not present in the local repository; not fabricated."
+  ],
+  "integrity_note": "Weight SHA-256 matches previously verified hash. Configuration/label-map hashes are newly recorded local values. A locally generated manifest verifies local stability only and is not independent proof of model authenticity.",
+  "files": [
+    {
+      "relative_path": "models/audio_classification/checkpoints/latest/model.safetensors",
+      "size_bytes": 344814656,
+      "sha256": "9EF3AF58BF4A25AB5B2386E745D4B545BA2AC210D4CCABDC234D7B5CA3EDC03C",
+      "hash_origin": "previously_verified_weight_hash"
+    },
+    {
+      "relative_path": "models/audio_classification/checkpoints/latest/config.json",
+      "size_bytes": 1292,
+      "sha256": "9FBE466BB350B32C2FCD8D92D9F449870B8D2C0096A798BB627CED68017C6F49",
+      "hash_origin": "newly_recorded_local_config_hash"
+    },
+    {
+      "relative_path": "models/audio_classification/checkpoints/latest/label_map.json",
+      "size_bytes": 680,
+      "sha256": "DBBFD93D30025DBB64B81BC6616E1B744E9EB65D9799B99B1B45AD8F6FED38E9",
+      "hash_origin": "newly_recorded_local_config_hash"
+    },
+    {
+      "relative_path": "models/audio_classification/checkpoints/latest/preprocessor_config.json",
+      "size_bytes": 297,
+      "sha256": "8D04BA5A9C6FCA5D39D0DE2B1FD05ECF79DEB589FBBA279728BBEBAC39934231",
+      "hash_origin": "newly_recorded_local_config_hash"
+    },
+    {
+      "relative_path": "models/audio_classification/config/eval_report.json",
+      "size_bytes": 3676,
+      "sha256": "AE0FD01DE76D442A126CF39639DA7F6A2D9343CBE58B0DA129DE5AB0408E9C1E",
+      "hash_origin": "newly_recorded_local_config_hash"
+    }
+  ]
+}

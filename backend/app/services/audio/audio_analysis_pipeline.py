@@ -14,25 +14,35 @@ Orchestrates:
 from __future__ import annotations
 
 import asyncio
+import shutil
+import tempfile
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
+from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.logging import logger
 from app.models.audio_evidence import AUDIO_FORENSIC_DISCLAIMER, AudioAnalysis
 from app.models.evidence import Evidence
 from app.models.finding import Finding
 from app.services.audit_service import AuditService
-from app.services.audio.asr_service import ASRService
 from app.services.audio.audio_correlation_service import AudioCorrelationService
 from app.services.audio.audio_entity_extractor import extract_entities_from_transcript
 from app.services.audio.audio_preprocessing import enforce_duration_limit, inspect_audio_file
-from app.services.audio.diarization_service import DiarizationService
-from app.services.audio.event_detection_service import EventDetectionService
+from app.services.audio.persistence_service import (
+    persist_audio_analysis_final,
+    record_audio_analysis_failure,
+)
+from app.services.audio.result_mapper import map_orchestration_to_pipeline_fields
+from app.services.audio.worker_orchestrator import (
+    AudioOrchestrationRequest,
+    orchestrate_audio_workers,
+)
 from app.services.evidence_service import EvidenceService
 
 
@@ -91,12 +101,14 @@ class AudioAnalysisPipeline:
         await db.commit()
 
         working_copy_path: Optional[str] = None
+        trusted_wc_root: Optional[str] = None
         warnings: List[str] = []
 
         try:
-            # 1. Verify SHA-256 & create isolated working copy
+            # 1. Create independently trusted server-side working-copy root & verify SHA-256
+            trusted_wc_root = tempfile.mkdtemp(prefix=f"forensiq_wc_{analysis.id[:8]}_")
             working_copy_path, is_intact = await asyncio.to_thread(
-                EvidenceService.create_working_copy, evidence
+                EvidenceService.create_working_copy, evidence, trusted_wc_root
             )
             analysis.sha256_verified = is_intact
             if not is_intact:
@@ -124,150 +136,139 @@ class AudioAnalysisPipeline:
             }
             evidence.extracted_metadata = ev_meta
 
-            component_statuses: List[str] = []
-
-            # 3. Multilingual ASR
+            # 3–5. Model execution via isolated subprocess orchestrator (feature-flagged)
+            can_extract_entities = False
+            can_create_findings = False
+            integrity_verified_final = bool(is_intact)
+            was_cancelled = False
             transcript_segments: List[Dict[str, Any]] = []
-            if run_asr:
-                asr_res = await asyncio.to_thread(
-                    ASRService.transcribe, working_copy_path, language_hint
+
+            if settings.AUDIO_SUBPROCESS_INTEGRATION_ENABLED:
+                requested_workers: List[str] = []
+                if run_asr:
+                    requested_workers.append("whisper")
+                if run_diarization:
+                    requested_workers.append("community1")
+                if run_event_classification:
+                    requested_workers.append("ast")
+                if not requested_workers:
+                    raise ValueError("At least one audio analysis worker must be requested.")
+
+                orch_req = AudioOrchestrationRequest(
+                    analysis_id=analysis.id,
+                    case_id=analysis.case_id,
+                    evidence_id=evidence.id,
+                    working_copy_path=working_copy_path,
+                    working_copy_root=trusted_wc_root,
+                    expected_audio_sha256=(evidence.hash_sha256 or "").upper(),
+                    duration_sec=float(analysis.duration_sec or 0.0),
+                    language_hint=language_hint,
+                    ast_threshold=float(event_threshold) if event_threshold is not None else float(settings.AUDIO_EVENT_THRESHOLD),
+                    requested_workers=requested_workers,  # type: ignore[arg-type]
                 )
-                analysis.asr_status = asr_res["status"]
-                analysis.asr_model_name = asr_res.get("model_name")
-                analysis.asr_model_version = asr_res.get("model_version")
-                analysis.asr_execution_ms = asr_res.get("execution_ms")
-                analysis.detected_language = asr_res.get("detected_language")
-                analysis.language_probability = asr_res.get("language_probability")
-                analysis.full_transcript = asr_res.get("full_transcript") or ""
-                transcript_segments = asr_res.get("segments") or []
-                warnings.extend(asr_res.get("warnings") or [])
-                component_statuses.append(asr_res["status"])
+                orch_resp = await orchestrate_audio_workers(orch_req)
+                was_cancelled = orch_resp.status == "CANCELLED"
+                mapped = map_orchestration_to_pipeline_fields(orch_resp, analysis.signal_metrics)
 
-            # 4. Speaker Diarization (anonymous labels ONLY)
-            if run_diarization:
-                diar_res = await asyncio.to_thread(DiarizationService.diarize, working_copy_path)
-                analysis.diarization_status = diar_res["status"]
-                analysis.diarization_model_name = diar_res.get("model_name")
-                analysis.diarization_model_version = diar_res.get("model_version")
-                analysis.diarization_execution_ms = diar_res.get("execution_ms")
-                analysis.speaker_count = diar_res.get("speaker_count")
-                analysis.speaker_segments = diar_res.get("segments") or []
-                analysis.speaker_embeddings = diar_res.get("embeddings") or {}
-                warnings.extend(diar_res.get("warnings") or [])
-                component_statuses.append(diar_res["status"])
+                analysis.status = mapped["status"]
+                analysis.error_message = mapped["error_message"]
+                analysis.signal_metrics = mapped["signal_metrics"]
+                warnings.extend(mapped["warnings"])
+                integrity_verified_final = bool(is_intact and mapped["integrity_verified"])
+                analysis.sha256_verified = integrity_verified_final
 
-                if transcript_segments and analysis.speaker_segments:
-                    transcript_segments = DiarizationService.align_transcript_with_speakers(
-                        transcript_segments, analysis.speaker_segments
-                    )
+                # Non-destructive selective field updates: only touch requested workers
+                # (unless evidence integrity failed, which invalidates all outputs).
+                if not integrity_verified_final or run_asr:
+                    analysis.asr_status = mapped["asr_status"]
+                    analysis.asr_model_name = mapped["asr_model_name"]
+                    analysis.asr_model_version = mapped["asr_model_version"]
+                    analysis.asr_execution_ms = mapped["asr_execution_ms"]
+                    analysis.detected_language = mapped["detected_language"]
+                    analysis.language_probability = mapped["language_probability"]
+                    analysis.full_transcript = mapped["full_transcript"]
+                    transcript_segments = mapped["transcript_segments"]
+                    analysis.transcript_segments = transcript_segments
 
-            analysis.transcript_segments = transcript_segments
+                if not integrity_verified_final or run_diarization:
+                    analysis.diarization_status = mapped["diarization_status"]
+                    analysis.diarization_model_name = mapped["diarization_model_name"]
+                    analysis.diarization_model_version = mapped["diarization_model_version"]
+                    analysis.diarization_execution_ms = mapped["diarization_execution_ms"]
+                    analysis.speaker_count = mapped["speaker_count"]
+                    analysis.speaker_segments = mapped["speaker_segments"]
+                    analysis.speaker_embeddings = mapped["speaker_embeddings"]
 
-            # 5. Audio Event Classification
-            if run_event_classification:
-                ev_cls_res = await asyncio.to_thread(
-                    EventDetectionService.classify, working_copy_path, event_threshold
-                )
-                analysis.event_status = ev_cls_res["status"]
-                analysis.event_model_name = ev_cls_res.get("model_name")
-                analysis.event_model_version = ev_cls_res.get("model_version")
-                analysis.event_execution_ms = ev_cls_res.get("execution_ms")
-                analysis.audio_events = ev_cls_res.get("events") or []
-                warnings.extend(ev_cls_res.get("warnings") or [])
-                component_statuses.append(ev_cls_res["status"])
+                if not integrity_verified_final or run_event_classification:
+                    analysis.event_status = mapped["event_status"]
+                    analysis.event_model_name = mapped["event_model_name"]
+                    analysis.event_model_version = mapped["event_model_version"]
+                    analysis.event_execution_ms = mapped["event_execution_ms"]
+                    analysis.audio_events = mapped["audio_events"]
 
-            # 6. Structured Entity Extraction from transcript
-            analysis.extracted_entities = extract_entities_from_transcript(
-                analysis.transcript_segments or [],
-                analysis.full_transcript or "",
-            )
-
-            # 7. Persist summarized Finding for ForensiQ's existing orchestration / reports
-            finding = Finding(
-                case_id=analysis.case_id,
-                evidence_id=evidence.id,
-                tool_name="AudioForensicsPipeline",
-                finding_type="AUDIO_ANALYSIS",
-                content={
-                    "analysis_id": analysis.id,
-                    "duration_sec": analysis.duration_sec,
-                    "detected_language": analysis.detected_language,
-                    "speaker_count": analysis.speaker_count,
-                    "transcript_preview": (analysis.full_transcript or "")[:500],
-                    "events_count": len(analysis.audio_events or []),
-                    "entities": analysis.extracted_entities,
-                    "handles": [e["value"] for e in (analysis.extracted_entities or {}).get("handles", [])],
-                    "phone_numbers": [e["value"] for e in (analysis.extracted_entities or {}).get("phones", [])],
-                    "emails": [e["value"] for e in (analysis.extracted_entities or {}).get("emails", [])],
-                    "ip_addresses": [e["value"] for e in (analysis.extracted_entities or {}).get("ip_addresses", [])],
-                    "locations": [e["value"] for e in (analysis.extracted_entities or {}).get("locations", [])],
-                    "disclaimer": AUDIO_FORENSIC_DISCLAIMER,
-                },
-                confidence=0.85 if is_intact else 0.3,
-                provenance={
-                    "source_evidence": evidence.file_name,
-                    "sha256_hash": evidence.hash_sha256,
-                    "sha256_verified": is_intact,
-                    "analysis_id": analysis.id,
-                },
-            )
-            db.add(finding)
-            await db.flush()
-
-            # 8. Evidence Correlation (investigator-in-the-loop)
-            correlations_count = 0
-            if run_correlation:
-                corrs = await AudioCorrelationService.correlate_analysis_with_case(
-                    db=db, analysis=analysis, source_evidence=evidence
-                )
-                correlations_count = len(corrs)
-
-            # Determine honest overall pipeline status
-            if component_statuses and all(s == "COMPLETED" for s in component_statuses):
-                analysis.status = "COMPLETED"
-            elif any(s == "COMPLETED" for s in component_statuses):
-                analysis.status = "PARTIAL"
+                can_extract_entities = bool(integrity_verified_final and mapped["can_extract_entities"])
+                can_create_findings = bool(integrity_verified_final and mapped["can_create_findings"])
             else:
-                analysis.status = "PARTIAL"  # Preprocessing/integrity/metadata succeeded even if ML runtimes absent
+                # Subprocess integration disabled — do NOT trigger remote model downloads.
+                analysis.status = "PARTIAL"
+                disabled_msg = "Isolated audio subprocess integration is disabled (AUDIO_SUBPROCESS_INTEGRATION_ENABLED=false); no silent remote fallback performed."
+                warnings.append(disabled_msg)
+                if run_asr:
+                    analysis.asr_status = "MODEL_UNAVAILABLE"
+                if run_diarization:
+                    analysis.diarization_status = "MODEL_UNAVAILABLE"
+                if run_event_classification:
+                    analysis.event_status = "MODEL_UNAVAILABLE"
+                analysis.transcript_segments = []
+                analysis.speaker_segments = []
+                analysis.speaker_embeddings = {}
+                analysis.audio_events = []
+                can_extract_entities = False
+                can_create_findings = False
+
+            # 6. Structured Entity Extraction (only from verified, completed transcript)
+            if can_extract_entities:
+                analysis.extracted_entities = extract_entities_from_transcript(
+                    analysis.transcript_segments or [],
+                    analysis.full_transcript or "",
+                )
+            else:
+                analysis.extracted_entities = {}
 
             analysis.warnings = warnings
             analysis.total_execution_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
             analysis.completed_at = datetime.utcnow()
 
-            await AuditService.record_event(
+            # 7–8. Atomic single-transaction final persistence (Finding + Correlations + AuditEvent)
+            await persist_audio_analysis_final(
                 db=db,
-                case_id=analysis.case_id,
-                event_type="AUDIO_ANALYSIS_COMPLETED",
+                analysis=analysis,
+                evidence=evidence,
                 actor=actor,
-                details={
-                    "evidence_id": evidence.id,
-                    "analysis_id": analysis.id,
-                    "status": analysis.status,
-                    "sha256_verified": is_intact,
-                    "asr_status": analysis.asr_status,
-                    "diarization_status": analysis.diarization_status,
-                    "event_status": analysis.event_status,
-                    "correlations_generated": correlations_count,
-                    "total_execution_ms": analysis.total_execution_ms,
-                },
+                integrity_verified=integrity_verified_final,
+                cancelled=was_cancelled,
+                can_create_findings=can_create_findings,
+                run_correlation=run_correlation,
             )
-
-            await db.commit()
             await db.refresh(analysis)
             return analysis
 
         except Exception as exc:
             logger.error(f"[AudioAnalysisPipeline] Error analyzing evidence {evidence.id}: {exc}")
-            analysis.status = "FAILED"
-            analysis.error_message = str(exc)
-            analysis.warnings = warnings
-            analysis.total_execution_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
-            analysis.completed_at = datetime.utcnow()
-            await db.commit()
-            await db.refresh(analysis)
-            return analysis
+            await db.rollback()
+            recovered = await record_audio_analysis_failure(
+                db=db,
+                analysis_id=analysis.id,
+                case_id=analysis.case_id,
+                evidence_id=analysis.evidence_id,
+                actor=actor,
+                error_message=str(exc),
+            )
+            return recovered or analysis
         finally:
-            if working_copy_path:
+            if trusted_wc_root:
+                shutil.rmtree(trusted_wc_root, ignore_errors=True)
+            elif working_copy_path:
                 EvidenceService.safe_remove_file(working_copy_path)
 
     @classmethod

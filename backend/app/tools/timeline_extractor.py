@@ -32,9 +32,13 @@ class TimelineExtractor(BaseInvestigativeTool):
             line_str = line.strip()
             if not line_str:
                 continue
+            matched_spans = []
             for pattern in self.DATE_PATTERNS:
-                m = re.search(pattern, line_str, re.IGNORECASE)
-                if m:
+                for m in re.finditer(pattern, line_str, re.IGNORECASE):
+                    start, end = m.span()
+                    if any(not (end <= s or start >= e) for s, e in matched_spans):
+                        continue
+                    matched_spans.append((start, end))
                     ts = m.group(0)
                     key = (line_num, ts)
                     if key not in seen:
@@ -44,7 +48,6 @@ class TimelineExtractor(BaseInvestigativeTool):
                             "line_number": line_num,
                             "context": line_str[:240],
                         })
-                    break
 
         findings: List[StandardizedFinding] = []
         for event in extracted_events:

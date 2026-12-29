@@ -87,7 +87,10 @@ async def test_agentic_planner_state_graph_workflow():
     event_types = [ae["event_type"] for ae in audit_events]
     assert "GOAL_UNDERSTOOD" in event_types
     assert "EVIDENCE_INSPECTED" in event_types
-    assert "FINDINGS_EVALUATED" in event_types
+    assert "TASKS_PLANNED" in event_types
+    assert "TIMELINE_RECONSTRUCTED" in event_types
+    assert "RELATIONSHIPS_CORRELATED" in event_types
+    assert "ANOMALIES_DETECTED" in event_types
     assert "HUMAN_REVIEW_FLAGGED" in event_types
 
 @pytest.mark.asyncio

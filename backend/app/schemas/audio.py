@@ -154,6 +154,50 @@ class AudioEvidenceResultsResponse(BaseModel):
     models_status: Dict[str, Any] = Field(default_factory=dict)
 
 
+class AudioAnalysisSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    evidence_id: str
+    case_id: str
+    status: str
+    requested_tasks: List[str] = Field(default_factory=list)
+    created_by: Optional[str] = None
+    created_at: datetime
+    completed_at: Optional[datetime] = None
+    total_execution_ms: Optional[float] = None
+    asr_status: str
+    diarization_status: str
+    event_status: str
+    detected_language: Optional[str] = None
+    speaker_count: Optional[int] = None
+    events_count: int = 0
+    sha256_verified: bool = False
+    has_error: bool = False
+    is_latest: bool = False
+
+
+class AudioAnalysisHistoryResponse(BaseModel):
+    evidence_id: str
+    case_id: str
+    total: int
+    page: int
+    limit: int
+    total_pages: int
+    items: List[AudioAnalysisSummary] = Field(default_factory=list)
+
+
+class AudioAnalysisDetailResponse(BaseModel):
+    evidence_id: str
+    case_id: str
+    file_name: str
+    hash_sha256: Optional[str] = None
+    is_latest: bool = False
+    analysis: AudioAnalysisResponse
+    correlations: List[AudioCorrelationResponse] = Field(default_factory=list)
+    correlations_scope: str = "ANALYSIS_SCOPED"
+
+
 class AudioSpeakerCompareRequest(BaseModel):
     evidence_id_a: str
     evidence_id_b: str

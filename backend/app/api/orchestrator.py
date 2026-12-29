@@ -309,10 +309,18 @@ async def run_investigation(
 
     await db.commit()
 
+    from app.parsers.dispatcher import CASE_PROFILE_WINDOWS_004
+    is_windows_profile = (resolved_profile == CASE_PROFILE_WINDOWS_004)
+    reported_anomalies = final_state_dict.get("anomalies") or final_state_dict.get("detected_anomalies") or []
+    reported_anomalies_count = len(reported_anomalies) if isinstance(reported_anomalies, list) else 0
+    llm_used_flag = final_state_dict.get("llm_used")
+    if llm_used_flag is None and is_windows_profile:
+        llm_used_flag = False
+
     return {
         "status": "success",
-        "case_profile": case_profile,
-        "llm_used": False if is_windows_case else None,
+        "case_profile": resolved_profile,
+        "llm_used": llm_used_flag,
         "anomalies_count": reported_anomalies_count,
         "investigation_run": {
             "id": run_id,

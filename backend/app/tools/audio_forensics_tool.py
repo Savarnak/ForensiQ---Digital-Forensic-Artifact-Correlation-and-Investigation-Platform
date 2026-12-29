@@ -7,10 +7,8 @@ from __future__ import annotations
 import time
 from typing import List
 
+from app.core.config import settings
 from app.services.audio.audio_preprocessing import inspect_audio_file
-from app.services.audio.asr_service import ASRService
-from app.services.audio.diarization_service import DiarizationService
-from app.services.audio.event_detection_service import EventDetectionService
 from app.tools.registry import (
     BaseInvestigativeTool,
     StandardizedFinding,
@@ -48,9 +46,14 @@ class AudioForensicsTool(BaseInvestigativeTool):
             )
 
         meta = inspect_audio_file(file_path)
-        asr = ASRService.transcribe(file_path)
-        diar = DiarizationService.diarize(file_path)
-        events = EventDetectionService.classify(file_path)
+        if not settings.AUDIO_SUBPROCESS_INTEGRATION_ENABLED:
+            asr: dict = {"status": "UNAVAILABLE", "full_transcript": ""}
+            diar: dict = {"status": "UNAVAILABLE", "segments": []}
+            events: dict = {"status": "UNAVAILABLE", "events": []}
+        else:
+            asr = {"status": "UNAVAILABLE", "full_transcript": "", "warning": "Use AudioAnalysisPipeline subprocess orchestrator."}
+            diar = {"status": "UNAVAILABLE", "segments": [], "warning": "Use AudioAnalysisPipeline subprocess orchestrator."}
+            events = {"status": "UNAVAILABLE", "events": [], "warning": "Use AudioAnalysisPipeline subprocess orchestrator."}
 
         findings: List[StandardizedFinding] = [
             StandardizedFinding(

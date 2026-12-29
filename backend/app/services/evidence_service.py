@@ -720,9 +720,9 @@ class EvidenceService:
         if not original_path:
             raise FileNotFoundError(f"Original evidence file '{evidence.file_path}' not found on storage.")
 
-        # Pre-analysis integrity check
+        # Pre-analysis integrity check (case-insensitive hex comparison)
         current_hash = EvidenceService.calculate_file_sha256(original_path)
-        is_intact = (current_hash == evidence.hash_sha256)
+        is_intact = (current_hash.lower() == (evidence.hash_sha256 or "").strip().lower())
 
         if not is_intact:
             logger.error(

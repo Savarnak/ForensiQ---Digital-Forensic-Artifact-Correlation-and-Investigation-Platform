@@ -65,3 +65,13 @@ coverage/
 PRE_PHASE_7_GITHUB_CHECKPOINT_REPORT.md
 # Local forensic benchmark datasets and generated outputs
 FORENSIQ_BENCHMARK/
+
+# Isolated audio inference environment
+backend/venv-audio/
+
+# Local audio inference test samples
+models/test_samples/
+
+backend/venv-diarization/
+
+backend/venv-diarization-v4/

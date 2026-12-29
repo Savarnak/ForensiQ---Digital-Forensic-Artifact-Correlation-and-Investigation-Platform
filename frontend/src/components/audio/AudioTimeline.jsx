@@ -9,11 +9,15 @@ const SPEAKER_COLORS = [
   'bg-rose-500/70 border-rose-300',
 ];
 
+import {
+  formatAudioTimestamp,
+  formatUncalibratedScore,
+  isFiniteNumber,
+  readEventScore,
+} from '../../utils/audioResultAdapter';
+
 function formatTime(sec) {
-  if (sec == null || Number.isNaN(sec)) return '0:00';
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  return `${m}:${String(s).padStart(2, '0')}`;
+  return formatAudioTimestamp(sec);
 }
 
 export default function AudioTimeline({
@@ -111,8 +115,12 @@ export default function AudioTimeline({
               </span>
             )}
             {audioEvents.map((ev, i) => {
-              const left = (ev.start_sec / total) * 100;
-              const width = Math.max(1.5, ((ev.end_sec - ev.start_sec) / total) * 100);
+              if (!isFiniteNumber(ev.start_sec) || !isFiniteNumber(ev.end_sec) || ev.end_sec <= ev.start_sec) {
+                return null;
+              }
+              const left = Math.min(100, Math.max(0, (ev.start_sec / total) * 100));
+              const width = Math.max(1.5, Math.min(100 - left, ((ev.end_sec - ev.start_sec) / total) * 100));
+              const score = readEventScore(ev);
               return (
                 <div
                   key={`${ev.label}-${i}`}
@@ -122,7 +130,7 @@ export default function AudioTimeline({
                   }}
                   style={{ left: `${left}%`, width: `${width}%` }}
                   className="absolute top-1 bottom-1 rounded-sm bg-amber-500/60 border border-amber-300 text-[9px] font-mono text-slate-950 px-1 truncate"
-                  title={`${ev.display_label} (${Math.round((ev.confidence || 0) * 100)}%) @ ${formatTime(ev.start_sec)}–${formatTime(ev.end_sec)}`}
+                  title={`${ev.display_label || ev.label} (score ${formatUncalibratedScore(score)}) @ ${formatAudioTimestamp(ev.start_sec, { showDecimals: true })}–${formatAudioTimestamp(ev.end_sec, { showDecimals: true })}`}
                 >
                   {ev.label}
                 </div>

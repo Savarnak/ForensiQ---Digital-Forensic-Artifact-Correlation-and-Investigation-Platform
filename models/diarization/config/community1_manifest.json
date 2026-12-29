@@ -1,0 +1,126 @@
+{
+  "generated_at_utc": "2026-12-29T13:30:13.037280+00:00",
+  "dry_run": false,
+  "repo_id": "pyannote/speaker-diarization-community-1",
+  "revision": "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee",
+  "license": "CC-BY-4.0 (verify README.md terms)",
+  "target_rel_dir": "models/diarization/checkpoints/community_1",
+  "hash_mismatches": 0,
+  "entries": [
+    {
+      "repo_id": "pyannote/speaker-diarization-community-1",
+      "revision": "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee",
+      "relative_file": "config.yaml",
+      "remote_size_bytes": 444,
+      "remote_lfs_sha256": null,
+      "local_rel_path": "models/diarization/checkpoints/community_1/config.yaml",
+      "local_size_bytes": 444,
+      "local_sha256": "5CE2BFA9A938DC132CEC1172592D65173CBB8F444EA1E4133F10F9391DE155BE",
+      "hash_verification": "LOCAL_ONLY_NO_REMOTE_LFS_SHA256",
+      "static_archive_info": null
+    },
+    {
+      "repo_id": "pyannote/speaker-diarization-community-1",
+      "revision": "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee",
+      "relative_file": "embedding/pytorch_model.bin",
+      "remote_size_bytes": 26646242,
+      "remote_lfs_sha256": "6F10FF60898A1D185FA22E1D11E0BFA8A92EFEC811F11BCA48CB8CAFEBEFD929",
+      "local_rel_path": "models/diarization/checkpoints/community_1/embedding/pytorch_model.bin",
+      "local_size_bytes": 26646242,
+      "local_sha256": "6F10FF60898A1D185FA22E1D11E0BFA8A92EFEC811F11BCA48CB8CAFEBEFD929",
+      "hash_verification": "VERIFIED_REMOTE_LFS_SHA256",
+      "static_archive_info": {
+        "is_zip": true,
+        "entry_count": 222,
+        "contains_pkl": true,
+        "sample_entries": [
+          "pytorch_model.updated/data.pkl",
+          "pytorch_model.updated/byteorder",
+          "pytorch_model.updated/data/0",
+          "pytorch_model.updated/data/1",
+          "pytorch_model.updated/data/10",
+          "pytorch_model.updated/data/100"
+        ]
+      }
+    },
+    {
+      "repo_id": "pyannote/speaker-diarization-community-1",
+      "revision": "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee",
+      "relative_file": "segmentation/pytorch_model.bin",
+      "remote_size_bytes": 5906507,
+      "remote_lfs_sha256": "7AD24338D844FB95985486EB1A464E32D229F6D7A03C9ABE60F978BACF3F816E",
+      "local_rel_path": "models/diarization/checkpoints/community_1/segmentation/pytorch_model.bin",
+      "local_size_bytes": 5906507,
+      "local_sha256": "7AD24338D844FB95985486EB1A464E32D229F6D7A03C9ABE60F978BACF3F816E",
+      "hash_verification": "VERIFIED_REMOTE_LFS_SHA256",
+      "static_archive_info": {
+        "is_zip": true,
+        "entry_count": 27,
+        "contains_pkl": true,
+        "sample_entries": [
+          "pytorch_model.updated/data.pkl",
+          "pytorch_model.updated/byteorder",
+          "pytorch_model.updated/data/0",
+          "pytorch_model.updated/data/1",
+          "pytorch_model.updated/data/10",
+          "pytorch_model.updated/data/11"
+        ]
+      }
+    },
+    {
+      "repo_id": "pyannote/speaker-diarization-community-1",
+      "revision": "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee",
+      "relative_file": "plda/plda.npz",
+      "remote_size_bytes": 133852,
+      "remote_lfs_sha256": "9B77BCD840692710DD3496F62ECFEED8D8E5F002FD991B785079B244EAB7D255",
+      "local_rel_path": "models/diarization/checkpoints/community_1/plda/plda.npz",
+      "local_size_bytes": 133852,
+      "local_sha256": "9B77BCD840692710DD3496F62ECFEED8D8E5F002FD991B785079B244EAB7D255",
+      "hash_verification": "VERIFIED_REMOTE_LFS_SHA256",
+      "static_archive_info": {
+        "is_zip": true,
+        "entry_count": 3,
+        "contains_pkl": false,
+        "sample_entries": [
+          "mu.npy",
+          "tr.npy",
+          "psi.npy"
+        ]
+      }
+    },
+    {
+      "repo_id": "pyannote/speaker-diarization-community-1",
+      "revision": "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee",
+      "relative_file": "plda/xvec_transform.npz",
+      "remote_size_bytes": 134376,
+      "remote_lfs_sha256": "325F1CE8E48F7E55E9C8AA47E05D2766B7C48C4B25B8DE8DD751E7A4CC5FBE8F",
+      "local_rel_path": "models/diarization/checkpoints/community_1/plda/xvec_transform.npz",
+      "local_size_bytes": 134376,
+      "local_sha256": "325F1CE8E48F7E55E9C8AA47E05D2766B7C48C4B25B8DE8DD751E7A4CC5FBE8F",
+      "hash_verification": "VERIFIED_REMOTE_LFS_SHA256",
+      "static_archive_info": {
+        "is_zip": true,
+        "entry_count": 3,
+        "contains_pkl": false,
+        "sample_entries": [
+          "mean1.npy",
+          "mean2.npy",
+          "lda.npy"
+        ]
+      }
+    },
+    {
+      "repo_id": "pyannote/speaker-diarization-community-1",
+      "revision": "3533c8cf8e369892e6b79ff1bf80f7b0286a54ee",
+      "relative_file": "README.md",
+      "remote_size_bytes": 9978,
+      "remote_lfs_sha256": null,
+      "local_rel_path": "models/diarization/checkpoints/community_1/README.md",
+      "local_size_bytes": 9978,
+      "local_sha256": "2DB91F9265BD81F1653FF088B5BFF22BF6AEBEBEA03328513AF65501643F8A31",
+      "hash_verification": "LOCAL_ONLY_NO_REMOTE_LFS_SHA256",
+      "static_archive_info": null
+    }
+  ],
+  "note": "Checkpoints were NOT loaded or deserialized. Hash match verifies provenance only, not pickle safety."
+}

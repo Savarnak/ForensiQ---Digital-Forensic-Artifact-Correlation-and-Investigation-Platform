@@ -10,15 +10,27 @@ import {
   Cpu,
   AlertTriangle,
   FileAudio,
+  History,
 } from 'lucide-react';
 import AudioTimeline from './audio/AudioTimeline';
 import TranscriptViewer from './audio/TranscriptViewer';
 import EventResultsPanel from './audio/EventResultsPanel';
 import AudioCorrelationPanel from './audio/AudioCorrelationPanel';
 import {
+  SUPPORTED_LANGUAGE_OPTIONS,
+  adaptAstResults,
+  buildAnalysisFeedbackNotice,
+  buildAudioReportFilename,
+  formatAnalysisHistoryLabel,
+  formatShortAnalysisId,
+  resolveActiveAnalysisView,
+} from '../utils/audioResultAdapter';
+import {
   analyzeAudioEvidence,
   classifyAudioEvidence,
   diarizeAudioEvidence,
+  fetchAudioAnalysisDetail,
+  fetchAudioAnalysisHistory,
   fetchAudioModelsStatus,
   fetchAudioReport,
   fetchAudioResults,
@@ -32,6 +44,13 @@ export default function AudioForensicsView({ activeCase }) {
   const [artifacts, setArtifacts] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [results, setResults] = useState(null);
+  const [history, setHistory] = useState([]);
+  const [historyTotal, setHistoryTotal] = useState(0);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyTotalPages, setHistoryTotalPages] = useState(1);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [selectedAnalysisId, setSelectedAnalysisId] = useState(null);
+  const [selectedAnalysisDetail, setSelectedAnalysisDetail] = useState(null);
   const [modelsStatus, setModelsStatus] = useState(null);
   const [audioUrl, setAudioUrl] = useState(null);
   const [currentTime, setCurrentTime] = useState(0);
@@ -43,28 +62,62 @@ export default function AudioForensicsView({ activeCase }) {
 
   const audioRef = useRef(null);
   const fileInputRef = useRef(null);
+  const caseReqGenRef = useRef(0);
+  const detailReqGenRef = useRef(0);
+  const historyReqGenRef = useRef(0);
+  const analysisDetailReqGenRef = useRef(0);
 
   useEffect(() => {
     fetchAudioModelsStatus().then(setModelsStatus).catch(() => {});
   }, []);
 
   useEffect(() => {
+    caseReqGenRef.current += 1;
+    detailReqGenRef.current += 1;
+    historyReqGenRef.current += 1;
+    analysisDetailReqGenRef.current += 1;
+    setArtifacts([]);
+    setSelectedId(null);
+    setResults(null);
+    setHistory([]);
+    setHistoryTotal(0);
+    setHistoryPage(1);
+    setHistoryTotalPages(1);
+    setHistoryLoading(false);
+    setSelectedAnalysisId(null);
+    setSelectedAnalysisDetail(null);
+    setError(null);
+    setNotice(null);
+    setAudioUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
     if (!activeCase?.id) {
-      setArtifacts([]);
-      setSelectedId(null);
-      setResults(null);
       return;
     }
-    loadArtifacts(activeCase.id);
+    loadArtifacts(activeCase.id, null, caseReqGenRef.current);
   }, [activeCase?.id]);
 
   useEffect(() => {
+    historyReqGenRef.current += 1;
+    analysisDetailReqGenRef.current += 1;
+    setHistory([]);
+    setHistoryTotal(0);
+    setHistoryPage(1);
+    setHistoryTotalPages(1);
+    setSelectedAnalysisId(null);
+    setSelectedAnalysisDetail(null);
     if (!selectedId) {
       setResults(null);
-      setAudioUrl(null);
+      setAudioUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
       return;
     }
-    loadArtifactDetails(selectedId);
+    detailReqGenRef.current += 1;
+    loadArtifactDetails(selectedId, detailReqGenRef.current);
+    loadAnalysisHistory(selectedId, historyReqGenRef.current);
     return () => {
       setAudioUrl((prev) => {
         if (prev) URL.revokeObjectURL(prev);
@@ -73,35 +126,109 @@ export default function AudioForensicsView({ activeCase }) {
     };
   }, [selectedId]);
 
-  const loadArtifacts = async (caseId, selectId = null) => {
+  const loadArtifacts = async (caseId, selectId = null, gen = caseReqGenRef.current) => {
     try {
       const list = await fetchCaseAudioArtifacts(caseId);
+      if (gen !== caseReqGenRef.current) return;
       setArtifacts(list || []);
       const target = selectId || (list?.length ? list[0].evidence_id : null);
       if (target) setSelectedId(target);
     } catch (err) {
+      if (gen !== caseReqGenRef.current) return;
       setError(err.message);
     }
   };
 
-  const loadArtifactDetails = async (evidenceId) => {
+  const loadArtifactDetails = async (evidenceId, gen = detailReqGenRef.current) => {
     setError(null);
     try {
       const res = await fetchAudioResults(evidenceId);
+      if (gen !== detailReqGenRef.current) return;
       setResults(res);
       if (res?.models_status) setModelsStatus(res.models_status);
       try {
         const blob = await fetchAudioStreamBlob(evidenceId);
+        if (gen !== detailReqGenRef.current) return;
         const url = URL.createObjectURL(blob);
         setAudioUrl((prev) => {
           if (prev) URL.revokeObjectURL(prev);
           return url;
         });
       } catch {
+        if (gen !== detailReqGenRef.current) return;
         setAudioUrl(null);
       }
     } catch (err) {
+      if (gen !== detailReqGenRef.current) return;
       setError(err.message);
+    }
+  };
+
+  const loadAnalysisHistory = async (evidenceId, gen = historyReqGenRef.current, page = 1, append = false) => {
+    setHistoryLoading(true);
+    try {
+      const data = await fetchAudioAnalysisHistory(evidenceId, { page, limit: 20 });
+      if (gen !== historyReqGenRef.current) return;
+      const incoming = Array.isArray(data?.items) ? data.items : [];
+      setHistory((prev) => {
+        if (!append) return incoming;
+        const seen = new Set(prev.map((item) => item.id));
+        const merged = [...prev];
+        for (const item of incoming) {
+          if (!seen.has(item.id)) {
+            seen.add(item.id);
+            merged.push(item);
+          }
+        }
+        return merged;
+      });
+      setHistoryTotal(typeof data?.total === 'number' ? data.total : 0);
+      setHistoryPage(typeof data?.page === 'number' ? data.page : page);
+      setHistoryTotalPages(typeof data?.total_pages === 'number' ? data.total_pages : 1);
+    } catch {
+      if (gen !== historyReqGenRef.current) return;
+      if (!append) {
+        setHistory([]);
+        setHistoryTotal(0);
+        setHistoryPage(1);
+        setHistoryTotalPages(1);
+      }
+    } finally {
+      if (gen === historyReqGenRef.current) setHistoryLoading(false);
+    }
+  };
+
+  const handleLoadMoreHistory = () => {
+    if (!selectedId || historyLoading || historyPage >= historyTotalPages) return;
+    loadAnalysisHistory(selectedId, historyReqGenRef.current, historyPage + 1, true);
+  };
+
+  const handleSelectAnalysis = async (analysisId) => {
+    analysisDetailReqGenRef.current += 1;
+    const gen = analysisDetailReqGenRef.current;
+    const latestId = results?.latest_analysis?.id || null;
+    if (!analysisId || analysisId === latestId) {
+      setSelectedAnalysisId(null);
+      setSelectedAnalysisDetail(null);
+      return;
+    }
+    setSelectedAnalysisId(analysisId);
+    setError(null);
+    try {
+      const detail = await fetchAudioAnalysisDetail(analysisId);
+      if (gen !== analysisDetailReqGenRef.current) return;
+      if (detail?.evidence_id !== selectedId || detail?.case_id !== activeCase?.id) {
+        setError('Selected historical analysis does not match the current evidence artifact.');
+        setSelectedAnalysisId(null);
+        setSelectedAnalysisDetail(null);
+        return;
+      }
+      setSelectedAnalysisDetail(detail);
+    } catch (err) {
+      if (gen !== analysisDetailReqGenRef.current) return;
+      setError(err.message);
+      setSelectedAnalysisId(null);
+      setSelectedAnalysisDetail(null);
     }
   };
 
@@ -129,25 +256,36 @@ export default function AudioForensicsView({ activeCase }) {
     setError(null);
     setNotice(null);
     try {
+      let opResult = null;
       if (mode === 'analyze') {
-        await analyzeAudioEvidence({
+        opResult = await analyzeAudioEvidence({
           evidence_id: selectedId,
           run_asr: true,
           run_diarization: true,
           run_event_classification: true,
           run_correlation: true,
-          language_hint: languageHint.trim() || null,
+          language_hint: languageHint || null,
         });
       } else if (mode === 'transcribe') {
-        await transcribeAudioEvidence(selectedId, languageHint.trim() || null);
+        opResult = await transcribeAudioEvidence(selectedId, languageHint || null);
       } else if (mode === 'diarize') {
-        await diarizeAudioEvidence(selectedId);
+        opResult = await diarizeAudioEvidence(selectedId);
       } else if (mode === 'classify') {
-        await classifyAudioEvidence(selectedId);
+        opResult = await classifyAudioEvidence(selectedId);
       }
       await loadArtifactDetails(selectedId);
+      historyReqGenRef.current += 1;
+      analysisDetailReqGenRef.current += 1;
+      setSelectedAnalysisId(null);
+      setSelectedAnalysisDetail(null);
+      await loadAnalysisHistory(selectedId, historyReqGenRef.current);
       if (activeCase?.id) await loadArtifacts(activeCase.id, selectedId);
-      setNotice(`Completed '${mode}' workflow.`);
+      const feedback = buildAnalysisFeedbackNotice(mode, opResult);
+      if (feedback.tone === 'error') {
+        setError(feedback.message);
+      } else {
+        setNotice(feedback.message);
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -159,12 +297,13 @@ export default function AudioForensicsView({ activeCase }) {
     if (!selectedId) return;
     setError(null);
     try {
-      const report = await fetchAudioReport(selectedId);
+      const exportAnalysisId = activeView.activeAnalysisId || null;
+      const report = await fetchAudioReport(selectedId, exportAnalysisId);
       const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `forensiq_audio_report_${selectedId.slice(0, 8)}.json`;
+      a.download = buildAudioReportFilename(selectedId, exportAnalysisId);
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -179,9 +318,22 @@ export default function AudioForensicsView({ activeCase }) {
     audioRef.current.play().catch(() => {});
   };
 
-  const analysis = results?.latest_analysis;
-  const correlations = results?.correlations || [];
-  const runtimeReady = Boolean(modelsStatus?.runtime?.torch && modelsStatus?.runtime?.transformers);
+  const activeView = resolveActiveAnalysisView({
+    results,
+    selectedAnalysisId,
+    selectedAnalysisDetail,
+  });
+  const analysis = activeView.analysis;
+  const correlations = activeView.correlations;
+  const isHistorical = activeView.isHistorical;
+  const adaptedAst = adaptAstResults(analysis?.audio_events || [], analysis?.signal_metrics || {});
+  const workerAnalysis = analysis?.signal_metrics?.audio_worker_analysis || null;
+  const workerEntries = workerAnalysis?.workers || {};
+  const featureFlagEnabled = Boolean(modelsStatus?.runtime?.feature_flag_enabled);
+  const inferenceAvailable = Boolean(modelsStatus?.runtime?.inference_available);
+  const actionDisabled = Boolean(busyAction) || !inferenceAvailable;
+  const requestedSet = new Set(workerAnalysis?.requested_workers || []);
+  const unrequestedSet = new Set(workerAnalysis?.unrequested_workers || []);
 
   if (!activeCase) {
     return (
@@ -232,11 +384,11 @@ export default function AudioForensicsView({ activeCase }) {
         </div>
       </div>
 
-      {/* Model Runtime Status Banner (Truthful Reporting) */}
+      {/* Model Runtime Status Banner (Truthful Subprocess Capability Reporting) */}
       {modelsStatus && (
         <div
           className={`p-3 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 ${
-            runtimeReady
+            inferenceAvailable
               ? 'bg-emerald-950/30 border-emerald-800/60 text-emerald-200'
               : 'bg-amber-950/30 border-amber-800/60 text-amber-200'
           }`}
@@ -244,16 +396,27 @@ export default function AudioForensicsView({ activeCase }) {
           <div className="flex items-center gap-2">
             <Cpu className="w-4 h-4 shrink-0" />
             <span>
-              <strong>ML Runtime:</strong>{' '}
-              {runtimeReady
-                ? `Ready (${modelsStatus.runtime.device.toUpperCase()})`
-                : 'Optional PyTorch/Transformers inference packages not installed — SHA-256 verification, WAV diagnostics, storage & correlation remain active.'}
+              <strong>Audio Inference:</strong>{' '}
+              {inferenceAvailable
+                ? 'Isolated subprocess workers enabled (CPU-only, offline).'
+                : !featureFlagEnabled
+                ? 'Subprocess integration disabled (AUDIO_SUBPROCESS_INTEGRATION_ENABLED=false). Upload, SHA-256 verification, playback & existing results remain active.'
+                : 'Local ML runtimes or checkpoints unavailable — inference actions disabled (no silent remote fallback).'}
             </span>
           </div>
-          <div className="flex items-center gap-3 text-[10px] font-mono">
-            <span>ASR: {modelsStatus.asr?.is_fine_tuned_checkpoint ? 'Fine-tuned checkpoint' : 'Base/Unloaded'}</span>
-            <span>Diar: {modelsStatus.diarization?.pyannote_ready ? 'Pyannote' : modelsStatus.diarization?.speechbrain_ready ? 'ECAPA-TDNN' : 'Unavailable'}</span>
-            <span>Events: {modelsStatus.event_classification?.is_fine_tuned_checkpoint ? 'Fine-tuned AST' : 'Base/Unloaded'}</span>
+          <div className="flex flex-wrap items-center gap-3 text-[10px] font-mono">
+            <span>
+              Whisper: {modelsStatus.asr?.model_provenance === 'fine_tuned' ? 'fine-tuned' : modelsStatus.asr?.status || 'unavailable'}
+              {modelsStatus.asr?.inference_available ? ' (ready)' : ' (off)'}
+            </span>
+            <span>
+              Community-1: {modelsStatus.diarization?.model_provenance === 'pretrained' ? 'pretrained' : modelsStatus.diarization?.status || 'unavailable'}
+              {modelsStatus.diarization?.inference_available ? ' (ready)' : ' (off)'}
+            </span>
+            <span>
+              AST: {modelsStatus.event_classification?.model_provenance === 'fine_tuned' ? 'fine-tuned' : modelsStatus.event_classification?.status || 'unavailable'}
+              {modelsStatus.event_classification?.inference_available ? ' (ready)' : ' (off)'}
+            </span>
           </div>
         </div>
       )}
@@ -353,46 +516,59 @@ export default function AudioForensicsView({ activeCase }) {
                     </div>
                   </div>
 
-                  {/* Analysis Action Buttons */}
+                  {/* Analysis Action Buttons (Selective Execution) */}
                   <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      type="text"
+                    <select
                       value={languageHint}
                       onChange={(e) => setLanguageHint(e.target.value)}
-                      placeholder="Lang hint (e.g. hi)"
-                      className="w-28 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-slate-200"
-                    />
+                      disabled={actionDisabled}
+                      aria-label="Language hint"
+                      className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-slate-200 disabled:opacity-50"
+                    >
+                      {SUPPORTED_LANGUAGE_OPTIONS.map((opt) => (
+                        <option key={opt.value || 'auto'} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
                     <button
-                      disabled={Boolean(busyAction)}
+                      disabled={actionDisabled}
+                      title={!inferenceAvailable ? 'Audio inference is disabled or unavailable.' : 'Run Whisper, Community-1, and AST sequentially'}
                       onClick={() => runPipelineAction('analyze')}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-semibold text-xs"
                     >
                       <Play className="w-3 h-3" />
-                      {busyAction === 'analyze' ? 'Analyzing...' : 'Run Full Analysis'}
+                      {busyAction === 'analyze' ? 'Running...' : 'Run Full Investigation'}
                     </button>
                     <button
-                      disabled={Boolean(busyAction)}
+                      disabled={actionDisabled}
                       onClick={() => runPipelineAction('transcribe')}
-                      className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-mono"
+                      className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-200 border border-slate-700 text-[11px] font-mono"
                     >
-                      {busyAction === 'transcribe' ? '...' : 'ASR'}
+                      {busyAction === 'transcribe' ? 'Running...' : 'Transcribe Audio'}
                     </button>
                     <button
-                      disabled={Boolean(busyAction)}
+                      disabled={actionDisabled}
                       onClick={() => runPipelineAction('diarize')}
-                      className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-mono"
+                      className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-200 border border-slate-700 text-[11px] font-mono"
                     >
-                      {busyAction === 'diarize' ? '...' : 'Diarize'}
+                      {busyAction === 'diarize' ? 'Running...' : 'Identify Speakers'}
                     </button>
                     <button
-                      disabled={Boolean(busyAction)}
+                      disabled={actionDisabled}
                       onClick={() => runPipelineAction('classify')}
-                      className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-mono"
+                      className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-200 border border-slate-700 text-[11px] font-mono"
                     >
-                      {busyAction === 'classify' ? '...' : 'Events'}
+                      {busyAction === 'classify' ? 'Running...' : 'Classify Acoustic Events'}
                     </button>
                   </div>
                 </div>
+
+                {busyAction && busyAction !== 'upload' && (
+                  <div className="text-[11px] font-mono text-cyan-200 bg-cyan-950/30 border border-cyan-800/50 rounded px-2.5 py-1.5">
+                    Processing request &lsquo;{busyAction}&rsquo; synchronously on CPU — progress percentage is unavailable until backend completion.
+                  </div>
+                )}
 
                 {audioUrl && (
                   <audio
@@ -405,15 +581,78 @@ export default function AudioForensicsView({ activeCase }) {
                 )}
 
                 {analysis?.warnings?.length > 0 && (
-                  <div className="space-y-1">
-                    {analysis.warnings.map((w, i) => (
-                      <div key={i} className="text-[11px] font-mono text-amber-300 bg-amber-950/30 border border-amber-800/40 rounded px-2.5 py-1">
-                        {w}
-                      </div>
-                    ))}
-                  </div>
+                  <details className="text-[11px] font-mono text-amber-200 bg-amber-950/20 border border-amber-800/40 rounded px-2.5 py-1.5">
+                    <summary className="cursor-pointer select-none font-semibold">
+                      Model Limitations &amp; Notes ({analysis.warnings.length})
+                    </summary>
+                    <div className="mt-1.5 space-y-1">
+                      {analysis.warnings.map((w, i) => (
+                        <div key={i} className="text-amber-300">
+                          {w}
+                        </div>
+                      ))}
+                    </div>
+                  </details>
                 )}
               </div>
+
+              {history.length > 0 && (
+                <div className={`rounded-lg border p-3 text-xs font-mono space-y-2 ${isHistorical ? 'bg-amber-950/25 border-amber-700/60' : 'bg-slate-900 border-slate-800'}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-slate-200">
+                      <History className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                      <span className="font-semibold">Analysis History</span>
+                      <span className="text-[10px] text-slate-400">
+                        (Showing {history.length} of {historyTotal} persisted)
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={selectedAnalysisId || results?.latest_analysis?.id || ''}
+                        onChange={(e) => handleSelectAnalysis(e.target.value)}
+                        aria-label="Select persisted audio analysis"
+                        disabled={historyLoading && history.length === 0}
+                        className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-slate-200 max-w-md"
+                      >
+                        {history.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {formatAnalysisHistoryLabel(item)}
+                          </option>
+                        ))}
+                      </select>
+                      {historyPage < historyTotalPages && (
+                        <button
+                          onClick={handleLoadMoreHistory}
+                          disabled={historyLoading}
+                          className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-600 text-[10px] text-slate-200"
+                        >
+                          {historyLoading ? 'Loading...' : `Load More (${historyTotal - history.length})`}
+                        </button>
+                      )}
+                      {isHistorical && (
+                        <button
+                          onClick={() => handleSelectAnalysis(null)}
+                          className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[10px] text-cyan-300"
+                        >
+                          Back to Latest
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {isHistorical && (
+                    <div className="space-y-1 text-[11px] text-amber-200">
+                      <div>
+                        Viewing historical analysis <span className="font-bold">#{formatShortAnalysisId(analysis?.id)}</span> ({analysis?.id}) — displaying only records persisted for this execution (not merged with the latest run). Export Report exports this selected analysis.
+                      </div>
+                      {analysis?.error_message && (
+                        <div className="text-rose-300 bg-rose-950/40 border border-rose-800/50 rounded px-2 py-1">
+                          Failure reason: {analysis.error_message}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Synchronized Interactive Timeline */}
               {analysis && (
@@ -421,7 +660,7 @@ export default function AudioForensicsView({ activeCase }) {
                   durationSec={analysis.duration_sec || 0}
                   currentTime={currentTime}
                   speakerSegments={analysis.speaker_segments || []}
-                  audioEvents={analysis.audio_events || []}
+                  audioEvents={adaptedAst.timelineEvents}
                   transientPeaks={analysis.signal_metrics?.transient_peaks || []}
                   onSeek={handleSeek}
                 />
@@ -472,48 +711,114 @@ export default function AudioForensicsView({ activeCase }) {
               {subTab === 'correlations' && (
                 <AudioCorrelationPanel
                   correlations={correlations}
-                  onCorrelationUpdated={(updated) =>
-                    setResults((prev) =>
-                      prev
-                        ? {
-                            ...prev,
-                            correlations: (prev.correlations || []).map((c) =>
-                              c.id === updated.id ? updated : c
-                            ),
-                          }
-                        : prev
-                    )
-                  }
+                  onCorrelationUpdated={(updated) => {
+                    if (isHistorical) {
+                      setSelectedAnalysisDetail((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              correlations: (prev.correlations || []).map((c) =>
+                                c.id === updated.id ? updated : c
+                              ),
+                            }
+                          : prev
+                      );
+                    } else {
+                      setResults((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              correlations: (prev.correlations || []).map((c) =>
+                                c.id === updated.id ? updated : c
+                              ),
+                            }
+                          : prev
+                      );
+                    }
+                  }}
                 />
               )}
 
               {subTab === 'models' && (
                 <div className="bg-slate-900 border border-slate-800 rounded-lg p-4 space-y-3 text-xs font-mono">
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                    <div className="bg-slate-950 border border-slate-800 rounded p-3 space-y-1">
-                      <div className="text-cyan-400 font-bold">ASR COMPONENT</div>
-                      <div>Model: {analysis?.asr_model_name || modelsStatus?.asr?.base_model || 'N/A'}</div>
-                      <div>Version: {analysis?.asr_model_version || 'N/A'}</div>
-                      <div>Status: {analysis?.asr_status || 'NOT_RUN'}</div>
-                      <div>Latency: {analysis?.asr_execution_ms != null ? `${analysis.asr_execution_ms} ms` : 'N/A'}</div>
-                    </div>
-                    <div className="bg-slate-950 border border-slate-800 rounded p-3 space-y-1">
-                      <div className="text-emerald-400 font-bold">DIARIZATION</div>
-                      <div>Model: {analysis?.diarization_model_name || modelsStatus?.diarization?.model_id || 'N/A'}</div>
-                      <div>Version: {analysis?.diarization_model_version || 'N/A'}</div>
-                      <div>Status: {analysis?.diarization_status || 'NOT_RUN'}</div>
-                      <div>Latency: {analysis?.diarization_execution_ms != null ? `${analysis.diarization_execution_ms} ms` : 'N/A'}</div>
-                    </div>
-                    <div className="bg-slate-950 border border-slate-800 rounded p-3 space-y-1">
-                      <div className="text-amber-400 font-bold">EVENT DETECTION</div>
-                      <div>Model: {analysis?.event_model_name || modelsStatus?.event_classification?.base_model || 'N/A'}</div>
-                      <div>Version: {analysis?.event_model_version || 'N/A'}</div>
-                      <div>Status: {analysis?.event_status || 'NOT_RUN'}</div>
-                      <div>Latency: {analysis?.event_execution_ms != null ? `${analysis.event_execution_ms} ms` : 'N/A'}</div>
-                    </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 bg-slate-950 border border-slate-800 rounded p-2.5">
+                    <span>
+                      Analysis ID: <span className="text-slate-200">{analysis?.id || 'N/A'}</span> · Records for evidence: <span className="text-slate-200">{results?.analyses_count ?? 0}</span>
+                    </span>
+                    <span>
+                      Aggregate status: <span className="text-cyan-300">{analysis?.status || 'NOT_RUN'}</span> · Integrity verified: <span className={analysis?.sha256_verified ? 'text-emerald-300' : 'text-rose-300'}>{String(Boolean(analysis?.sha256_verified))}</span>
+                    </span>
                   </div>
-                  <div className="text-[11px] text-slate-400 bg-slate-950 border border-slate-800 rounded p-3">
-                    {analysis?.disclaimer}
+                  {analysis?.error_message && (
+                    <div className="text-[11px] text-rose-300 bg-rose-950/40 border border-rose-800/60 rounded p-2.5">
+                      <span className="font-bold">Persisted failure message:</span> {analysis.error_message}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    {[
+                      {
+                        key: 'whisper',
+                        title: 'WHISPER ASR',
+                        color: 'text-cyan-400',
+                        model: analysis?.asr_model_name,
+                        version: analysis?.asr_model_version,
+                        status: analysis?.asr_status,
+                        ms: analysis?.asr_execution_ms,
+                      },
+                      {
+                        key: 'community1',
+                        title: 'COMMUNITY-1 DIARIZATION',
+                        color: 'text-emerald-400',
+                        model: analysis?.diarization_model_name,
+                        version: analysis?.diarization_model_version,
+                        status: analysis?.diarization_status,
+                        ms: analysis?.diarization_execution_ms,
+                      },
+                      {
+                        key: 'ast',
+                        title: 'AST ACOUSTIC EVENTS',
+                        color: 'text-amber-400',
+                        model: analysis?.event_model_name,
+                        version: analysis?.event_model_version,
+                        status: analysis?.event_status,
+                        ms: analysis?.event_execution_ms,
+                      },
+                    ].map((card) => {
+                      const wMeta = workerEntries[card.key];
+                      const isUnreq = unrequestedSet.has(card.key);
+                      const rt = wMeta?.resource_telemetry;
+                      const persistedStatus = isUnreq
+                        ? 'NOT_REQUESTED'
+                        : (wMeta?.status || card.status || 'NOT_RUN');
+                      const failureCode = wMeta?.failure_code || workerAnalysis?.failure_codes?.[card.key] || null;
+                      return (
+                        <div key={card.key} className="bg-slate-950 border border-slate-800 rounded p-3 space-y-1">
+                          <div className={`${card.color} font-bold`}>{card.title}</div>
+                          <div>Model: {card.model || 'Unavailable'}</div>
+                          <div>Provenance: {wMeta?.model_provenance || 'Unavailable'}</div>
+                          <div>Revision: {wMeta?.model_revision || card.version || 'Unavailable'}</div>
+                          <div>Integrity: {wMeta?.checkpoint_integrity_status || 'Unavailable'}</div>
+                          <div>Status: {persistedStatus}</div>
+                          <div>Selection: {requestedSet.size ? (isUnreq ? 'Not requested' : 'Requested') : 'Unavailable'}</div>
+                          <div>Latency: {wMeta?.execution_ms != null ? `${wMeta.execution_ms} ms` : card.ms != null ? `${card.ms} ms` : 'Unavailable'}</div>
+                          {failureCode && (
+                            <div className="text-rose-300">Failure code: {failureCode}</div>
+                          )}
+                          {wMeta?.failure_message && (
+                            <div className="text-rose-300 text-[10px]">Reason: {wMeta.failure_message}</div>
+                          )}
+                          {rt && (
+                            <div className="text-[10px] text-slate-400 pt-1 border-t border-slate-800">
+                              RAM launch threshold: {(rt.min_required_ram_bytes / (1024 ** 3)).toFixed(1)} GiB · Launched: {String(rt.subprocess_launched)} · Wait: {rt.recovery_wait_ms} ms
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="text-[11px] text-slate-400 bg-slate-950 border border-slate-800 rounded p-3 space-y-1">
+                    <div>{analysis?.disclaimer}</div>
+                    <div>Speaker labels are anonymous and recording-local only; cross-recording speaker comparison is currently unavailable. Each component action creates a new AudioAnalysis record.</div>
                   </div>
                 </div>
               )}

@@ -464,8 +464,20 @@ export async function fetchAudioResults(evidenceId) {
   return parseJsonResponse(res, 'Failed to fetch audio results');
 }
 
-export async function fetchAudioReport(evidenceId) {
-  const res = await authFetch(`${API_BASE}/audio/${evidenceId}/report`);
+export async function fetchAudioAnalysisHistory(evidenceId, { page = 1, limit = 20 } = {}) {
+  const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+  const res = await authFetch(`${API_BASE}/audio/${evidenceId}/analyses?${params.toString()}`);
+  return parseJsonResponse(res, 'Failed to fetch audio analysis history');
+}
+
+export async function fetchAudioAnalysisDetail(analysisId) {
+  const res = await authFetch(`${API_BASE}/audio/analyses/${analysisId}`);
+  return parseJsonResponse(res, 'Failed to fetch audio analysis details');
+}
+
+export async function fetchAudioReport(evidenceId, analysisId = null) {
+  const qs = analysisId ? `?analysis_id=${encodeURIComponent(analysisId)}` : '';
+  const res = await authFetch(`${API_BASE}/audio/${evidenceId}/report${qs}`);
   return parseJsonResponse(res, 'Failed to export audio report');
 }
 

@@ -1,0 +1,79 @@
+{
+  "schema_version": "m8c.6f1.v1",
+  "generated_at_utc": "2026-12-29T14:16:00+00:00",
+  "model_id": "openai/whisper-small",
+  "model_provenance": "fine_tuned",
+  "architecture": "WhisperForConditionalGeneration (merged LoRA weights, F16)",
+  "required_runtime": "backend/venv-audio (Python 3.12, CPU-only, torch/transformers/safetensors/soundfile)",
+  "validation_date": "2026-12-29",
+  "evaluation_report_ref": "models/asr/config/eval_report.json",
+  "training_metadata_available": false,
+  "known_limitations": [
+    "CPU-only inference in isolated Python 3.12 runtime (backend/venv-audio).",
+    "Subprocess worker orchestration into FastAPI API is not yet wired.",
+    "Original training_metadata.json is not present in the local repository; not fabricated."
+  ],
+  "integrity_note": "Weight SHA-256 matches previously verified hash. Configuration/tokenizer hashes are newly recorded local values. A locally generated manifest verifies local stability only and is not independent proof of model authenticity.",
+  "files": [
+    {
+      "relative_path": "models/asr/checkpoints/latest/model.safetensors",
+      "size_bytes": 483525200,
+      "sha256": "B5FFEBB587B62C1E2F1C9994C71049960F5618D632C70DD9A128EF4EF2E25497",
+      "hash_origin": "previously_verified_weight_hash"
+    },
+    {
+      "relative_path": "models/asr/checkpoints/latest/config.json",
+      "size_bytes": 1251,
+      "sha256": "9BA371798D1413B8DF584482BEF341778B122A4FB7171DB9D11844D50A1E6B1C",
+      "hash_origin": "newly_recorded_local_config_hash"
+    },
+    {
+      "relative_path": "models/asr/checkpoints/latest/generation_config.json",
+      "size_bytes": 4598,
+      "sha256": "95716BE2A7620411D6F6838C08F96C0D4EC0C5013D2539FF7184BA98A8CCBAD4",
+      "hash_origin": "newly_recorded_local_config_hash"
+    },
+    {
+      "relative_path": "models/asr/checkpoints/latest/processor_config.json",
+      "size_bytes": 409,
+      "sha256": "8C648FA85AAFC59A07435ED751322499BD4238B819CA9200DDD2B5BA4DF50E68",
+      "hash_origin": "newly_recorded_local_config_hash"
+    },
+    {
+      "relative_path": "models/asr/checkpoints/latest/tokenizer.json",
+      "size_bytes": 3931230,
+      "sha256": "30D854FB083A3457A45CFB7AD20BE5E865F4CDE099406C11ED0B98CF0378C744",
+      "hash_origin": "newly_recorded_local_config_hash"
+    },
+    {
+      "relative_path": "models/asr/checkpoints/latest/tokenizer_config.json",
+      "size_bytes": 2121,
+      "sha256": "66D469F5256F2E9E118CECC5D8E8A2FC4F7F18600C0ADCA1B0BD1780ECC9107C",
+      "hash_origin": "newly_recorded_local_config_hash"
+    },
+    {
+      "relative_path": "models/asr/config/eval_report.json",
+      "size_bytes": 1388,
+      "sha256": "809DF16DE413DF578888B40C66AE4E81778274509A2D072917FDD758F24F747A",
+      "hash_origin": "newly_recorded_local_config_hash"
+    },
+    {
+      "relative_path": "models/asr/tokenizer/processor_config.json",
+      "size_bytes": 409,
+      "sha256": "8C648FA85AAFC59A07435ED751322499BD4238B819CA9200DDD2B5BA4DF50E68",
+      "hash_origin": "newly_recorded_local_config_hash"
+    },
+    {
+      "relative_path": "models/asr/tokenizer/tokenizer.json",
+      "size_bytes": 3931230,
+      "sha256": "30D854FB083A3457A45CFB7AD20BE5E865F4CDE099406C11ED0B98CF0378C744",
+      "hash_origin": "newly_recorded_local_config_hash"
+    },
+    {
+      "relative_path": "models/asr/tokenizer/tokenizer_config.json",
+      "size_bytes": 2121,
+      "sha256": "66D469F5256F2E9E118CECC5D8E8A2FC4F7F18600C0ADCA1B0BD1780ECC9107C",
+      "hash_origin": "newly_recorded_local_config_hash"
+    }
+  ]
+}

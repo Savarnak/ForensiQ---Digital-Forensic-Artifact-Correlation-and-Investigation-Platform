@@ -8,11 +8,13 @@ SHA-256 chain-of-custody verification, and tamper-evident audit logging conventi
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
@@ -23,7 +25,10 @@ from app.models.audio_evidence import AudioAnalysis, AudioCorrelation
 from app.models.evidence import Evidence
 from app.models.user import User
 from app.schemas.audio import (
+    AudioAnalysisDetailResponse,
+    AudioAnalysisHistoryResponse,
     AudioAnalysisResponse,
+    AudioAnalysisSummary,
     AudioAnalyzeRequest,
     AudioComponentRequest,
     AudioCorrelationResponse,
@@ -335,6 +340,207 @@ async def classify_audio_events(
     )
 
 
+_SENSITIVE_METADATA_KEYS = frozenset({
+    "speaker_embeddings",
+    "raw_embeddings",
+    "embeddings",
+    "executable",
+    "python_executable",
+    "runtime_executable",
+    "runtime_path",
+    "worker_script",
+    "audio_path",
+    "working_copy_path",
+    "working_dir",
+    "file_path",
+    "stdout",
+    "stderr",
+    "command",
+    "argv",
+    "api_key",
+    "access_token",
+    "refresh_token",
+    "token",
+    "secret",
+    "password",
+})
+
+
+_WIN_PATH_RE = re.compile(r"[A-Za-z]:\\(?:[^\\/:*?\"<>|\r\n\s]+\\)*[^\\/:*?\"<>|\r\n\s]*|[A-Za-z]:/(?:[^/:*?\"<>|\r\n\s]+/)+[^/:*?\"<>|\r\n\s]*")
+_POSIX_PATH_RE = re.compile(r"(?<![A-Za-z0-9:/])/(?:home|Users|tmp|var|opt|root)/[^\s\"',;)]+")
+_CREDENTIAL_RE = re.compile(
+    r"(?i)(Bearer\s+[A-Za-z0-9._\-]+|"
+    r"hf_[A-Za-z0-9]{10,}|"
+    r"AIza[A-Za-z0-9_\-]{10,}|"
+    r"sk-[A-Za-z0-9_\-]{10,}|"
+    r"(?:api[_-]?key|password|secret|token)\s*[:=]\s*[^\s,;\"']+)"
+)
+
+
+def _redact_sensitive_strings(text: str) -> str:
+    """Redacts embedded local paths and credential/token patterns from free-text fields."""
+    redacted = _CREDENTIAL_RE.sub("[REDACTED_CREDENTIAL]", text)
+    redacted = _WIN_PATH_RE.sub("[REDACTED_PATH]", redacted)
+    redacted = _POSIX_PATH_RE.sub("[REDACTED_PATH]", redacted)
+    return redacted
+
+
+def _sanitize_for_read_only_output(value: Any) -> Any:
+    """Recursively strips raw embeddings, credentials, and internal/runtime path keys and strings."""
+    if isinstance(value, str):
+        return _redact_sensitive_strings(value)
+    if isinstance(value, dict):
+        return {
+            k: _sanitize_for_read_only_output(v)
+            for k, v in value.items()
+            if str(k).lower() not in _SENSITIVE_METADATA_KEYS
+        }
+    if isinstance(value, list):
+        return [_sanitize_for_read_only_output(item) for item in value]
+    return value
+
+
+def _build_safe_analysis_response(analysis: AudioAnalysis) -> AudioAnalysisResponse:
+    resp = AudioAnalysisResponse.model_validate(analysis)
+    resp.signal_metrics = _sanitize_for_read_only_output(resp.signal_metrics or {})
+    resp.extracted_entities = _sanitize_for_read_only_output(resp.extracted_entities or {})
+    resp.warnings = _sanitize_for_read_only_output(resp.warnings or [])
+    if resp.error_message:
+        resp.error_message = _redact_sensitive_strings(resp.error_message)
+    return resp
+
+
+@router.get("/analyses/{analysis_id}", response_model=AudioAnalysisDetailResponse)
+async def get_audio_analysis_detail(
+    analysis_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Returns a single persisted AudioAnalysis record with its analysis-scoped correlations."""
+    res = await db.execute(select(AudioAnalysis).filter(AudioAnalysis.id == analysis_id))
+    analysis = res.scalars().first()
+    if not analysis:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Audio analysis not found.")
+
+    evidence = await _get_authorized_audio_evidence(db, analysis.evidence_id, current_user)
+    if analysis.case_id != evidence.case_id or analysis.evidence_id != evidence.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Audio analysis does not match the authorized evidence record.",
+        )
+
+    latest_res = await db.execute(
+        select(AudioAnalysis.id)
+        .filter(
+            AudioAnalysis.evidence_id == evidence.id,
+            AudioAnalysis.case_id == evidence.case_id,
+        )
+        .order_by(AudioAnalysis.created_at.desc(), AudioAnalysis.id.desc())
+        .limit(1)
+    )
+    latest_id = latest_res.scalars().first()
+
+    c_res = await db.execute(
+        select(AudioCorrelation)
+        .filter(
+            AudioCorrelation.analysis_id == analysis.id,
+            AudioCorrelation.case_id == evidence.case_id,
+            AudioCorrelation.source_evidence_id == evidence.id,
+        )
+        .order_by(AudioCorrelation.confidence.desc(), AudioCorrelation.id.asc())
+    )
+    correlations = list(c_res.scalars().all())
+
+    return AudioAnalysisDetailResponse(
+        evidence_id=evidence.id,
+        case_id=evidence.case_id,
+        file_name=evidence.file_name,
+        hash_sha256=evidence.hash_sha256,
+        is_latest=(analysis.id == latest_id),
+        analysis=_build_safe_analysis_response(analysis),
+        correlations=correlations,
+        correlations_scope="ANALYSIS_SCOPED",
+    )
+
+
+@router.get("/{evidence_id}/analyses", response_model=AudioAnalysisHistoryResponse)
+async def list_audio_analysis_history(
+    evidence_id: str,
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Returns paginated, deterministically ordered AudioAnalysis history for an evidence item."""
+    evidence = await _get_authorized_audio_evidence(db, evidence_id, current_user)
+
+    total_res = await db.execute(
+        select(func.count(AudioAnalysis.id)).filter(
+            AudioAnalysis.evidence_id == evidence.id,
+            AudioAnalysis.case_id == evidence.case_id,
+        )
+    )
+    total = int(total_res.scalar() or 0)
+    total_pages = max(1, (total + limit - 1) // limit) if total > 0 else 1
+
+    latest_res = await db.execute(
+        select(AudioAnalysis.id)
+        .filter(
+            AudioAnalysis.evidence_id == evidence.id,
+            AudioAnalysis.case_id == evidence.case_id,
+        )
+        .order_by(AudioAnalysis.created_at.desc(), AudioAnalysis.id.desc())
+        .limit(1)
+    )
+    latest_id = latest_res.scalars().first()
+
+    offset = (page - 1) * limit
+    an_res = await db.execute(
+        select(AudioAnalysis)
+        .filter(
+            AudioAnalysis.evidence_id == evidence.id,
+            AudioAnalysis.case_id == evidence.case_id,
+        )
+        .order_by(AudioAnalysis.created_at.desc(), AudioAnalysis.id.desc())
+        .offset(offset)
+        .limit(limit)
+    )
+    rows = an_res.scalars().all()
+    items = [
+        AudioAnalysisSummary(
+            id=row.id,
+            evidence_id=row.evidence_id,
+            case_id=row.case_id,
+            status=row.status,
+            requested_tasks=list(row.requested_tasks or []),
+            created_by=row.created_by,
+            created_at=row.created_at,
+            completed_at=row.completed_at,
+            total_execution_ms=row.total_execution_ms,
+            asr_status=row.asr_status,
+            diarization_status=row.diarization_status,
+            event_status=row.event_status,
+            detected_language=row.detected_language,
+            speaker_count=row.speaker_count,
+            events_count=len(row.audio_events or []),
+            sha256_verified=bool(row.sha256_verified),
+            has_error=bool(row.error_message),
+            is_latest=(row.id == latest_id),
+        )
+        for row in rows
+    ]
+
+    return AudioAnalysisHistoryResponse(
+        evidence_id=evidence.id,
+        case_id=evidence.case_id,
+        total=total,
+        page=page,
+        limit=limit,
+        total_pages=total_pages,
+        items=items,
+    )
+
+
 @router.get("/{evidence_id}/results", response_model=AudioEvidenceResultsResponse)
 async def get_audio_results(
     evidence_id: str,
@@ -347,8 +553,11 @@ async def get_audio_results(
 
     an_res = await db.execute(
         select(AudioAnalysis)
-        .filter(AudioAnalysis.evidence_id == evidence_id)
-        .order_by(AudioAnalysis.created_at.desc())
+        .filter(
+            AudioAnalysis.evidence_id == evidence_id,
+            AudioAnalysis.case_id == evidence.case_id,
+        )
+        .order_by(AudioAnalysis.created_at.desc(), AudioAnalysis.id.desc())
     )
     analyses = an_res.scalars().all()
     latest = analyses[0] if analyses else None
@@ -357,8 +566,12 @@ async def get_audio_results(
     if latest:
         c_res = await db.execute(
             select(AudioCorrelation)
-            .filter(AudioCorrelation.analysis_id == latest.id)
-            .order_by(AudioCorrelation.confidence.desc())
+            .filter(
+                AudioCorrelation.analysis_id == latest.id,
+                AudioCorrelation.case_id == evidence.case_id,
+                AudioCorrelation.source_evidence_id == evidence.id,
+            )
+            .order_by(AudioCorrelation.confidence.desc(), AudioCorrelation.id.asc())
         )
         correlations = list(c_res.scalars().all())
 
@@ -402,24 +615,49 @@ async def stream_audio_evidence(
 @router.get("/{evidence_id}/report", response_model=Dict[str, Any])
 async def export_audio_report(
     evidence_id: str,
+    analysis_id: Optional[str] = Query(None, description="Optional historical AudioAnalysis ID to export."),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Exports structured forensic audio investigation report for an authorized artifact."""
     evidence = await _get_authorized_audio_evidence(db, evidence_id, current_user)
-    an_res = await db.execute(
-        select(AudioAnalysis)
-        .filter(AudioAnalysis.evidence_id == evidence_id)
-        .order_by(AudioAnalysis.created_at.desc())
-        .limit(1)
-    )
-    latest = an_res.scalars().first()
-    if not latest:
-        raise HTTPException(status_code=404, detail="No audio analysis found for this evidence item.")
+    if analysis_id:
+        an_res = await db.execute(
+            select(AudioAnalysis).filter(
+                AudioAnalysis.id == analysis_id,
+                AudioAnalysis.evidence_id == evidence.id,
+                AudioAnalysis.case_id == evidence.case_id,
+            )
+        )
+        selected = an_res.scalars().first()
+        if not selected:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Requested audio analysis was not found for this evidence item.",
+            )
+    else:
+        an_res = await db.execute(
+            select(AudioAnalysis)
+            .filter(
+                AudioAnalysis.evidence_id == evidence_id,
+                AudioAnalysis.case_id == evidence.case_id,
+            )
+            .order_by(AudioAnalysis.created_at.desc(), AudioAnalysis.id.desc())
+            .limit(1)
+        )
+        selected = an_res.scalars().first()
+        if not selected:
+            raise HTTPException(status_code=404, detail="No audio analysis found for this evidence item.")
     c_res = await db.execute(
-        select(AudioCorrelation).filter(AudioCorrelation.analysis_id == latest.id)
+        select(AudioCorrelation).filter(
+            AudioCorrelation.analysis_id == selected.id,
+            AudioCorrelation.case_id == evidence.case_id,
+            AudioCorrelation.source_evidence_id == evidence.id,
+        )
     )
-    return build_audio_report(evidence, latest, list(c_res.scalars().all()))
+    return _sanitize_for_read_only_output(
+        build_audio_report(evidence, selected, list(c_res.scalars().all()))
+    )
 
 
 @router.post("/correlations/{correlation_id}/review", response_model=AudioCorrelationResponse)
@@ -470,53 +708,27 @@ async def compare_anonymous_speakers(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Compares anonymous speaker embeddings across two audio recordings via cosine similarity.
-    Strictly reports acoustic similarity — NEVER real-world identity confirmation.
+    Speaker comparison endpoint (currently unsupported under the approved
+    Safetensors-only Community-1 worker architecture, which intentionally
+    withholds raw speaker embeddings and keeps labels recording-local).
+    Authorization checks for both evidence items remain strictly enforced.
     """
     await _get_authorized_audio_evidence(db, payload.evidence_id_a, current_user)
     await _get_authorized_audio_evidence(db, payload.evidence_id_b, current_user)
 
-    async def _latest_embs(ev_id: str) -> Dict[str, List[float]]:
-        r = await db.execute(
-            select(AudioAnalysis)
-            .filter(AudioAnalysis.evidence_id == ev_id)
-            .order_by(AudioAnalysis.created_at.desc())
-            .limit(1)
-        )
-        an = r.scalars().first()
-        return dict(an.speaker_embeddings or {}) if an else {}
-
-    embs_a = await _latest_embs(payload.evidence_id_a)
-    embs_b = await _latest_embs(payload.evidence_id_b)
-
-    if not embs_a or not embs_b:
-        return {
-            "status": "EMBEDDINGS_UNAVAILABLE",
-            "comparisons": [],
-            "message": "Speaker embeddings are not available for one or both recordings. Run diarization with an embedding-capable backend (e.g. SpeechBrain ECAPA-TDNN).",
-            "disclaimer": "Similarity scores compare anonymous acoustic clusters only and require independent validation.",
-        }
-
-    keys_a = [payload.speaker_label_a] if payload.speaker_label_a else sorted(embs_a.keys())
-    keys_b = [payload.speaker_label_b] if payload.speaker_label_b else sorted(embs_b.keys())
-
-    comparisons = []
-    for ka in keys_a:
-        for kb in keys_b:
-            if ka in embs_a and kb in embs_b:
-                sim = cosine_similarity(embs_a[ka], embs_b[kb])
-                if sim is not None:
-                    comparisons.append({
-                        "speaker_a": ka,
-                        "speaker_b": kb,
-                        "cosine_similarity": sim,
-                        "interpretation": "acoustic_similarity_unverified",
-                    })
-    comparisons.sort(key=lambda c: c["cosine_similarity"], reverse=True)
     return {
-        "status": "COMPLETED",
+        "status": "CAPABILITY_UNAVAILABLE",
         "evidence_id_a": payload.evidence_id_a,
         "evidence_id_b": payload.evidence_id_b,
-        "comparisons": comparisons,
-        "disclaimer": "Cosine similarity reflects acoustic cluster proximity only, NOT confirmed real-world speaker identity.",
+        "comparisons": [],
+        "message": (
+            "Cross-recording speaker comparison is unsupported under the approved "
+            "Community-1 Safetensors-only architecture. Raw speaker embeddings are "
+            "not exposed, anonymous labels are recording-local only, and unapproved "
+            "legacy embedding fallbacks are disabled."
+        ),
+        "disclaimer": (
+            "Anonymous speaker labels (e.g. SPEAKER_00) are not comparable across "
+            "recordings and never establish personal identity."
+        ),
     }
