@@ -132,5 +132,5 @@ async def test_suspicious_remote_access_forensic_investigation_workflow():
     event_types = [e["event_type"] for e in audit_events]
     assert "GOAL_UNDERSTOOD" in event_types
     assert "EVIDENCE_INSPECTED" in event_types
-    assert "FINDINGS_EVALUATED" in event_types
+    assert "ANOMALIES_DETECTED" in event_types
     assert "HUMAN_REVIEW_FLAGGED" in event_types

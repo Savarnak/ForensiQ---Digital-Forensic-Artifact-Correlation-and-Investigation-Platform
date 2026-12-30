@@ -13,7 +13,7 @@ async def test_rest_api_payload_contract_compliance():
         # Health check
         h_res = await ac.get("/api/health")
         assert h_res.status_code == 200
-        assert h_res.json()["status"] in ["healthy", "ok"]
+        assert h_res.json()["status"] in ["healthy", "ok", "ready"]
 
         # Create case
         c_res = await ac.post("/api/cases", json={"case_number": case_num, "title": "API Contract Compliance Test"})

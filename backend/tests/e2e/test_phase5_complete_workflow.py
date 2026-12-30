@@ -96,7 +96,8 @@ async def test_complete_phase5_e2e_investigation_and_integrity_lifecycle():
         # Verify evidence listing
         ev_list_res = await client.get(f"/api/cases/{case_id}/evidence")
         assert ev_list_res.status_code == 200
-        ev_items = ev_list_res.json()
+        ev_payload = ev_list_res.json()
+        ev_items = ev_payload["items"] if isinstance(ev_payload, dict) and "items" in ev_payload else ev_payload
         assert len(ev_items) == 3
 
         # Step 4 & 5: Set investigation goal and execute LangGraph workflow

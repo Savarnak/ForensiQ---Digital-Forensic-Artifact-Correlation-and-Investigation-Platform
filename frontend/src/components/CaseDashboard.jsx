@@ -234,6 +234,26 @@ export default function CaseDashboard({ cases, activeCase, onSelectCase, onCaseC
         </div>
       </div>
 
+      {!activeCase && cases.length === 0 && (
+        <div
+          role="status"
+          className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-xl flex items-start gap-4"
+        >
+          <div className="w-10 h-10 rounded-lg bg-slate-800/80 border border-slate-700 flex items-center justify-center shrink-0">
+            <Folder className="w-5 h-5 text-slate-400" />
+          </div>
+          <div className="space-y-1">
+            <h2 className="text-sm font-semibold text-slate-100">
+              No investigation cases are currently available or assigned to your account.
+            </h2>
+            <p className="text-xs text-slate-400">
+              Newly registered investigator accounts do not receive access to private cases automatically.
+              Please contact your agency administrator to request case assignment, or create a new case if authorized.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* =========================================================
           2. ACTIVE INVESTIGATION BANNER & METRICS
       ========================================================= */}

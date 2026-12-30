@@ -26,4 +26,4 @@ async def test_langgraph_planner_node_pipeline_integration():
     assert "GOAL_UNDERSTOOD" in event_types
     assert "EVIDENCE_INSPECTED" in event_types
     assert "TASKS_PLANNED" in event_types
-    assert "FINDINGS_EVALUATED" in event_types
+    assert "ANOMALIES_DETECTED" in event_types

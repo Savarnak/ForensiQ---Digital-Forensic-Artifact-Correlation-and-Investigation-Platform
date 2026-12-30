@@ -17,7 +17,8 @@ async def test_load_synthetic_case_002_endpoint():
         # Verify ingested evidence files
         ev_res = await client.get(f"/api/cases/{case_id}/evidence")
         assert ev_res.status_code == 200
-        ev_items = ev_res.json()
+        ev_payload = ev_res.json()
+        ev_items = ev_payload["items"] if isinstance(ev_payload, dict) and "items" in ev_payload else ev_payload
         assert len(ev_items) >= 4
         fnames = [e["file_name"] for e in ev_items]
         assert "auth.log" in fnames

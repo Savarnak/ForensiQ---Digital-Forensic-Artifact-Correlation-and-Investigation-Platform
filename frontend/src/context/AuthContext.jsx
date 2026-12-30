@@ -30,7 +30,6 @@ export function AuthProvider({ children }) {
 
   const login = async (username, password) => {
     try {
-      setIsLoading(true);
       setAuthError(null);
       const res = await apiLogin(username, password);
       setCurrentUser(res.user);
@@ -38,22 +37,17 @@ export function AuthProvider({ children }) {
     } catch (err) {
       setAuthError(err.message || 'Login failed');
       throw err;
-    } finally {
-      setIsLoading(false);
     }
   };
 
   const register = async (username, email, password, role) => {
     try {
-      setIsLoading(true);
       setAuthError(null);
       const user = await apiRegister(username, email, password, role);
       return user;
     } catch (err) {
       setAuthError(err.message || 'Registration failed');
       throw err;
-    } finally {
-      setIsLoading(false);
     }
   };
 

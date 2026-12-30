@@ -56,7 +56,7 @@ async def test_case_003_activation_and_idempotence():
     Ensures that activation returns the existing case without creating duplicates.
     """
     inv1, _ = await get_or_create_test_users()
-    token = JWTService.create_access_token(user_id=inv1.id, role=inv1.role.value)
+    token = JWTService.create_access_token(subject=inv1.id, claims={"role": inv1.role.value})
     headers = {"Authorization": f"Bearer {token}"}
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -85,7 +85,7 @@ async def test_paginated_entities_api():
     Task 2: Test GET /api/cases/{case_id}/entities with pagination, search, and category filtering.
     """
     inv1, _ = await get_or_create_test_users()
-    token = JWTService.create_access_token(user_id=inv1.id, role=inv1.role.value)
+    token = JWTService.create_access_token(subject=inv1.id, claims={"role": inv1.role.value})
     headers = {"Authorization": f"Bearer {token}"}
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -130,7 +130,7 @@ async def test_paginated_relationships_api():
     Task 3: Test GET /api/cases/{case_id}/relationships with pagination, type filtering, and search.
     """
     inv1, _ = await get_or_create_test_users()
-    token = JWTService.create_access_token(user_id=inv1.id, role=inv1.role.value)
+    token = JWTService.create_access_token(subject=inv1.id, claims={"role": inv1.role.value})
     headers = {"Authorization": f"Bearer {token}"}
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -167,7 +167,7 @@ async def test_optimized_orchestrator_results_and_agent_telemetry():
     Ensures that graph nodes/edges are safely sampled and agent telemetry is properly populated.
     """
     inv1, _ = await get_or_create_test_users()
-    token = JWTService.create_access_token(user_id=inv1.id, role=inv1.role.value)
+    token = JWTService.create_access_token(subject=inv1.id, claims={"role": inv1.role.value})
     headers = {"Authorization": f"Bearer {token}"}
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -227,7 +227,7 @@ async def test_cross_case_isolation_and_unauthorized_access():
         await session.commit()
         priv_id = priv_case.id
 
-    token_inv1 = JWTService.create_access_token(user_id=inv1.id, role=inv1.role.value)
+    token_inv1 = JWTService.create_access_token(subject=inv1.id, claims={"role": inv1.role.value})
     headers_inv1 = {"Authorization": f"Bearer {token_inv1}"}
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
