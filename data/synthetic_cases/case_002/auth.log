@@ -1,0 +1,7 @@
+Aug 15 22:09:41 srv-app sshd[4098]: Failed password for invalid user admin from 198.51.100.45 port 51210 ssh2
+Aug 15 22:09:53 srv-app sshd[4102]: Failed password for invalid user admin from 198.51.100.45 port 51220 ssh2
+Aug 15 22:10:07 srv-app sshd[4109]: Failed password for root from 198.51.100.45 port 51234 ssh2
+Aug 15 22:11:02 srv-app sshd[4119]: Accepted password for secops_admin from 198.51.100.45 port 51250 ssh2
+Aug 15 22:11:02 srv-app sshd[4119]: pam_unix(sshd:session): session opened for user secops_admin(uid=1001) by (uid=0)
+Aug 15 22:12:18 srv-app sudo: secops_admin : TTY=pts/0 ; PWD=/home/secops_admin ; USER=root ; COMMAND=/bin/cat /etc/shadow
+Aug 15 22:14:55 srv-app sshd[4119]: pam_unix(sshd:session): session closed for user secops_admin

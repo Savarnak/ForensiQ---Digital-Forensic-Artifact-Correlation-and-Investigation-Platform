@@ -17,6 +17,7 @@ ENV/
 *.sqlite
 *.sqlite3
 *.log
+!data/synthetic_cases/case_002/auth.log
 # Runtime-generated evidence and local application data
 /backend/data/evidence/
 /backend/data/

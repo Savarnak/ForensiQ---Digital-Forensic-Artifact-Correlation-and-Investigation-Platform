@@ -145,14 +145,54 @@ async def test_complete_phase5_e2e_investigation_and_integrity_lifecycle():
         lead_id = primary_lead.get("id") or primary_lead.get("lead_id")
         assert primary_lead["status"] in ["PROPOSED", "PENDING_REVIEW"]
 
-        # Step 10: Verify Data Integrity (Original files remain unaltered)
+        # Step 10: Verify Data Integrity (Original files remain unaltered & internal file_path is redacted)
+        from app.core.config import settings
         for ev in ev_items:
-            disk_path = ev["file_path"]
-            assert os.path.exists(disk_path)
-            with open(disk_path, "rb") as f:
-                disk_bytes = f.read()
-            recomputed_hash = hashlib.sha256(disk_bytes).hexdigest()
-            assert recomputed_hash == ev["hash_sha256"], f"Original evidence file was altered: {ev['file_name']}"
+            # Security hardening: public evidence listing must not expose internal filesystem paths
+            assert "file_path" not in ev, f"Sensitive internal file_path exposed for {ev['file_name']}"
+
+            verify_ev_res = await client.get(f"/api/evidence/{ev['id']}/verify")
+            assert verify_ev_res.status_code == 200, f"Integrity endpoint failed for {ev['file_name']}: {verify_ev_res.text}"
+            verify_ev_data = verify_ev_res.json()
+            assert verify_ev_data["is_intact"] is True, f"Original evidence file was altered: {ev['file_name']}"
+            assert verify_ev_data["verification_status"] == "VERIFIED_INTACT"
+            assert verify_ev_data["stored_hash"] == ev["hash_sha256"]
+            assert verify_ev_data["disk_hash"] == ev["hash_sha256"]
+
+        # Controlled tamper detection & restoration on one disposable uploaded evidence file
+        import stat
+        target_ev = ev_items[0]
+        storage_dir = os.path.abspath(settings.EVIDENCE_STORAGE_PATH)
+        matches = [
+            os.path.join(storage_dir, name)
+            for name in os.listdir(storage_dir)
+            if name.startswith(f"{target_ev['id']}_")
+        ]
+        assert len(matches) == 1, f"Expected single disposable evidence file for {target_ev['id']}, found {len(matches)}"
+        disposable_path = matches[0]
+        original_mode = os.stat(disposable_path).st_mode
+        original_bytes = open(disposable_path, "rb").read()
+        try:
+            # Uploaded originals are marked read-only for forensic immutability; temporarily allow write on disposable test copy
+            os.chmod(disposable_path, original_mode | stat.S_IWRITE)
+            with open(disposable_path, "wb") as f:
+                f.write(original_bytes + b"\n# TAMPERED_FOR_E2E_INTEGRITY_CHECK\n")
+            tamper_res = await client.get(f"/api/evidence/{target_ev['id']}/verify")
+            assert tamper_res.status_code == 200
+            tamper_data = tamper_res.json()
+            assert tamper_data["is_intact"] is False
+            assert tamper_data["verification_status"] == "TAMPERED_OR_CORRUPT"
+            assert tamper_data["disk_hash"] != tamper_data["stored_hash"]
+        finally:
+            os.chmod(disposable_path, original_mode | stat.S_IWRITE)
+            with open(disposable_path, "wb") as f:
+                f.write(original_bytes)
+            os.chmod(disposable_path, original_mode)
+
+        restored_res = await client.get(f"/api/evidence/{target_ev['id']}/verify")
+        assert restored_res.status_code == 200
+        assert restored_res.json()["is_intact"] is True
+        assert restored_res.json()["verification_status"] == "VERIFIED_INTACT"
 
         # Step 11: Human-in-the-Loop Review Actions (Approve, Request Analysis, Reject)
         officer_id = "OFFICER-DETECTIVE-882"
