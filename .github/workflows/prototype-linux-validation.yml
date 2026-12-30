@@ -1,0 +1,327 @@
+name: Prototype Linux Deployment Validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/windows-forensic-support
+    paths:
+      - .github/workflows/prototype-linux-validation.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prototype-linux-validation
+  cancel-in-progress: true
+
+jobs:
+  validate-linux-backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci_user
+          POSTGRES_PASSWORD: ci_disposable_password
+          POSTGRES_DB: forensiq_ci_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci_user -d forensiq_ci_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      ENV: production
+      DEBUG: "false"
+      ALLOWED_ORIGINS: https://example.invalid
+      EVIDENCE_STORAGE_BACKEND: local
+      ALLOW_SQLITE_IN_PRODUCTION: "false"
+      DATABASE_URL: postgresql://ci_user:ci_disposable_password@127.0.0.1:5432/forensiq_ci_test
+      ALEMBIC_DATABASE_URL: postgresql://ci_user:ci_disposable_password@127.0.0.1:5432/forensiq_ci_test
+      AUDIO_SUBPROCESS_INTEGRATION_ENABLED: "false"
+      AUDIO_INVESTIGATION_INTEGRATION_ENABLED: "false"
+      AUDIO_ALLOW_PRETRAINED_FALLBACK: "false"
+      LLM_ENABLED: "false"
+      EXTERNAL_EVIDENCE_PROCESSING_APPROVED: "false"
+      WEB_CONCURRENCY: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.14.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14.10"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend requirements and check dependency health
+        working-directory: backend
+        run: |
+          python --version
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip check
+          echo "### Installed Packages (pip freeze count)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Total packages: $(pip freeze | wc -l)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify single Alembic head and run disposable PostgreSQL migrations
+        working-directory: backend
+        run: |
+          HEADS="$(alembic heads)"
+          echo "$HEADS"
+          HEAD_COUNT="$(echo "$HEADS" | sed '/^[[:space:]]*$/d' | wc -l)"
+          test "$HEAD_COUNT" -eq 1
+          echo "$HEADS" | grep -q "0004_merge_windows_and_audio"
+          alembic upgrade head
+          # Verify idempotent repeat upgrade
+          alembic upgrade head
+          echo "Alembic current:"
+          alembic current
+
+      - name: Run isolated backend startup, API smoke tests, and memory check
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          export EVIDENCE_STORAGE_PATH="$RUNNER_TEMP/forensiq_evidence"
+          export EVIDENCE_CACHE_PATH="$RUNNER_TEMP/forensiq_cache"
+          mkdir -p "$EVIDENCE_STORAGE_PATH" "$EVIDENCE_CACHE_PATH"
+          # Ephemeral secret generated in-memory only (never printed)
+          export JWT_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+
+          python - <<'PY'
+          import asyncio
+          import hashlib
+          import os
+          import subprocess
+          import sys
+          import time
+          import uuid
+          from datetime import datetime
+          from pathlib import Path
+
+          import httpx
+
+          def read_proc_mem_mb(pid: int) -> dict:
+              info = {}
+              status_path = Path(f"/proc/{pid}/status")
+              if status_path.exists():
+                  for line in status_path.read_text().splitlines():
+                      if line.startswith(("VmRSS:", "VmHWM:")):
+                          key, val = line.split(":", 1)
+                          kb = int(val.strip().split()[0])
+                          info[key] = round(kb / 1024.0, 2)
+              return info
+
+          async def seed_stored_audio_analysis(case_id: str, storage_dir: str):
+              from app.core.database import AsyncSessionLocal
+              from app.models.audio_evidence import AudioAnalysis
+              from app.models.evidence import Evidence
+
+              wav_bytes = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00"
+              ev_id = str(uuid.uuid4())
+              an_id = str(uuid.uuid4())
+              sha = hashlib.sha256(wav_bytes).hexdigest()
+              fpath = os.path.join(storage_dir, f"{ev_id}_synthetic_audio.wav")
+              Path(fpath).write_bytes(wav_bytes)
+
+              async with AsyncSessionLocal() as session:
+                  session.add(Evidence(
+                      id=ev_id,
+                      case_id=case_id,
+                      file_name="synthetic_audio.wav",
+                      file_path=fpath,
+                      file_type="AUDIO",
+                      mime_type="audio/wav",
+                      hash_sha256=sha,
+                      file_size_bytes=str(len(wav_bytes)),
+                      extracted_metadata={"synthetic": True},
+                  ))
+                  session.add(AudioAnalysis(
+                      id=an_id,
+                      case_id=case_id,
+                      evidence_id=ev_id,
+                      status="COMPLETED",
+                      requested_tasks=["transcribe", "diarize", "classify"],
+                      duration_sec=1.0,
+                      sample_rate=16000,
+                      channels=1,
+                      audio_format="wav",
+                      sha256_hash=sha,
+                      sha256_verified=True,
+                      detected_language="en",
+                      full_transcript="Synthetic stored transcript.",
+                      transcript_segments=[{"speaker": "SPEAKER_00", "text": "Synthetic stored transcript.", "start": 0.0, "end": 1.0}],
+                      asr_status="COMPLETED",
+                      speaker_count=1,
+                      speaker_segments=[{"speaker": "SPEAKER_00", "start": 0.0, "end": 1.0}],
+                      diarization_status="COMPLETED",
+                      audio_events=[{"label": "speech", "score": 0.91, "class_id": 0}],
+                      event_status="COMPLETED",
+                      created_at=datetime.utcnow(),
+                      completed_at=datetime.utcnow(),
+                  ))
+                  await session.commit()
+              return ev_id, an_id
+
+          base = "http://127.0.0.1:8000"
+          proc = subprocess.Popen(
+              [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000", "--workers", "1"],
+              stdout=subprocess.PIPE,
+              stderr=subprocess.STDOUT,
+          )
+          try:
+              # Wait for health endpoint
+              ready = False
+              for _ in range(40):
+                  if proc.poll() is not None:
+                      out = proc.stdout.read().decode("utf-8", errors="replace") if proc.stdout else ""
+                      raise RuntimeError(f"Uvicorn exited early ({proc.returncode}):\n{out}")
+                  try:
+                      r = httpx.get(f"{base}/api/health", timeout=2.0)
+                      if r.status_code == 200:
+                          ready = True
+                          break
+                  except Exception:
+                      pass
+                  time.sleep(0.5)
+              assert ready, "Backend failed to become healthy within 20s"
+
+              idle_mem = read_proc_mem_mb(proc.pid)
+
+              with httpx.Client(base_url=base, timeout=15.0) as client:
+                  # 1. Health endpoint
+                  h = client.get("/api/health")
+                  assert h.status_code == 200
+                  h_data = h.json()
+                  assert h_data["status"] == "ready"
+                  assert h_data["database"]["type"] == "postgresql"
+
+                  # 2. Unauthenticated rejection
+                  assert client.get("/api/cases").status_code == 401
+
+                  # 3. Registration & login (two isolated users for authz check)
+                  u1_pw = "SynthCiPass!2026"
+                  reg1 = client.post("/api/auth/register", json={
+                      "username": "ci_investigator_1",
+                      "email": "ci_inv1@example.invalid",
+                      "password": u1_pw,
+                  })
+                  assert reg1.status_code == 201, reg1.text
+                  tok1 = client.post("/api/auth/login", json={
+                      "username": "ci_investigator_1",
+                      "password": u1_pw,
+                  })
+                  assert tok1.status_code == 200, tok1.text
+                  headers1 = {"Authorization": f"Bearer {tok1.json()['access_token']}"}
+
+                  reg2 = client.post("/api/auth/register", json={
+                      "username": "ci_investigator_2",
+                      "email": "ci_inv2@example.invalid",
+                      "password": u1_pw,
+                  })
+                  assert reg2.status_code == 201, reg2.text
+                  tok2 = client.post("/api/auth/login", json={
+                      "username": "ci_investigator_2",
+                      "password": u1_pw,
+                  })
+                  assert tok2.status_code == 200, tok2.text
+                  headers2 = {"Authorization": f"Bearer {tok2.json()['access_token']}"}
+
+                  # 4. Case creation, listing, and cross-user isolation
+                  case_res = client.post("/api/cases", headers=headers1, json={
+                      "case_number": "CASE-CI-LINUX-001",
+                      "title": "Disposable Linux Validation Case",
+                      "description": "Synthetic smoke test case.",
+                  })
+                  assert case_res.status_code == 201, case_res.text
+                  case_id = case_res.json()["id"]
+
+                  cases_list = client.get("/api/cases", headers=headers1)
+                  assert cases_list.status_code == 200
+                  assert any(c["id"] == case_id for c in cases_list.json())
+
+                  assert client.get(f"/api/cases/{case_id}", headers=headers2).status_code == 403
+
+                  # 5. Evidence upload, metadata redaction, and SHA-256 verification
+                  auth_bytes = b"Aug 15 22:11:02 ci-host sshd[4119]: Accepted password for synth_user from 198.51.100.45 port 51250 ssh2\n"
+                  up = client.post(
+                      f"/api/cases/{case_id}/evidence",
+                      headers=headers1,
+                      data={"file_type": "LOG"},
+                      files={"file": ("auth.log", auth_bytes, "text/plain")},
+                  )
+                  assert up.status_code == 201, up.text
+                  ev_id = up.json()["id"]
+
+                  ev_list = client.get(f"/api/cases/{case_id}/evidence", headers=headers1)
+                  assert ev_list.status_code == 200
+                  ev_items = ev_list.json()["items"]
+                  assert len(ev_items) == 1
+                  assert "file_path" not in ev_items[0], "Internal file_path must not be exposed"
+
+                  ver = client.get(f"/api/evidence/{ev_id}/verify", headers=headers1)
+                  assert ver.status_code == 200
+                  assert ver.json()["is_intact"] is True
+
+                  # 6. Timeline & graph endpoints
+                  assert client.get(f"/api/cases/{case_id}/timeline", headers=headers1).status_code == 200
+                  assert client.get(f"/api/cases/{case_id}/entities", headers=headers1).status_code == 200
+                  assert client.get(f"/api/cases/{case_id}/relationships", headers=headers1).status_code == 200
+
+                  # 7. Disabled inference flags verification
+                  caps = client.get("/api/orchestrator/multimodal-audio/capabilities", headers=headers1)
+                  assert caps.status_code == 200, caps.text
+                  c_data = caps.json()
+                  assert c_data["audio_subprocess_integration_enabled"] is False
+                  assert c_data["audio_investigation_integration_enabled"] is False
+                  assert c_data["audio_allow_pretrained_fallback"] is False
+
+                  disabled_run = client.post(f"/api/orchestrator/multimodal-audio/{case_id}", headers=headers1, json={})
+                  assert disabled_run.status_code in (400, 403, 409, 503), f"Expected disabled status, got {disabled_run.status_code}"
+
+                  ms = client.get("/api/audio/models/status", headers=headers1)
+                  assert ms.status_code == 200
+
+                  # 8. Stored audio analysis retrieval without running inference
+                  audio_ev_id, analysis_id = asyncio.run(
+                      seed_stored_audio_analysis(case_id, os.environ["EVIDENCE_STORAGE_PATH"])
+                  )
+                  hist = client.get(f"/api/audio/{audio_ev_id}/analyses", headers=headers1)
+                  assert hist.status_code == 200, hist.text
+                  assert hist.json()["total"] == 1
+
+                  detail = client.get(f"/api/audio/analyses/{analysis_id}", headers=headers1)
+                  assert detail.status_code == 200, detail.text
+                  assert detail.json()["status"] == "COMPLETED"
+
+                  res_audio = client.get(f"/api/audio/{audio_ev_id}/results", headers=headers1)
+                  assert res_audio.status_code == 200, res_audio.text
+                  assert res_audio.json()["latest_analysis"]["id"] == analysis_id
+
+                  assert client.get(f"/api/audio/{audio_ev_id}/results", headers=headers2).status_code == 403
+
+              peak_mem = read_proc_mem_mb(proc.pid)
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as sf:
+                      sf.write("\n### Linux Validation Summary\n")
+                      sf.write("- All startup, migration, auth, isolation, redaction, timeline/graph, disabled-inference, and stored-audio retrieval checks **PASSED**.\n")
+                      sf.write(f"- Idle memory (unrestricted runner): `{idle_mem}`\n")
+                      sf.write(f"- Peak memory (unrestricted runner): `{peak_mem}`\n")
+                      sf.write("- **Limitation:** GitHub `ubuntu-latest` is NOT cgroup-limited to Render Free's 512 MB RAM / 0.1 CPU.\n")
+              print("SMOKE_CHECKS=PASS", "idle_mb=", idle_mem, "peak_mb=", peak_mem)
+          finally:
+              proc.terminate()
+              try:
+                  proc.wait(timeout=10)
+              except subprocess.TimeoutExpired:
+                  proc.kill()
+                  proc.wait(timeout=5)
+          PY
