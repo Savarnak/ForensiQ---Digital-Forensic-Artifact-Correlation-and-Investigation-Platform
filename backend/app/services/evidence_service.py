@@ -901,7 +901,9 @@ class EvidenceService:
             }
 
         disk_hash = EvidenceService.calculate_file_sha256(resolved_path)
-        is_intact = (disk_hash == ev.hash_sha256)
+        expected_hash = (ev.hash_sha256 or "").strip().lower()
+        actual_hash = (disk_hash or "").strip().lower()
+        is_intact = bool(expected_hash and actual_hash and actual_hash == expected_hash)
 
         return {
             "evidence_id": ev.id,

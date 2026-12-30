@@ -167,16 +167,75 @@ async def extract_entities_node(state: CaseState) -> CaseState:
     start_iso = datetime.now(timezone.utc).isoformat()
     init_nodes = len(state.knowledge_graph_nodes)
     try:
+        preloaded_nodes = list(state.knowledge_graph_nodes) if state.knowledge_graph_nodes else []
         state = await EntityExtractionAgent.extract_and_resolve(state)
+        # Non-destructive multimodal mode: never discard pre-loaded canonical entities when raw_findings is empty
+        if preloaded_nodes and not state.raw_findings:
+            seen_ids = {
+                str(n.get("id") or n.get("entity_id") or "")
+                for n in state.knowledge_graph_nodes
+                if isinstance(n, dict)
+            }
+            for pn in preloaded_nodes:
+                pid = str(pn.get("id") or pn.get("entity_id") or "")
+                if not pid or pid not in seen_ids:
+                    state.knowledge_graph_nodes.append(pn)
+                    if pid:
+                        seen_ids.add(pid)
         new_nodes = len(state.knowledge_graph_nodes) - init_nodes
+        new_audio_mentions = 0
+        from app.core.config import settings as _settings
+        if _settings.AUDIO_INVESTIGATION_INTEGRATION_ENABLED and state.audio_observation_bundles:
+            from app.services.audio.observation_schema import AudioObservationBundle
+            from app.services.audio.entity_mention_extractor import extract_mentions_from_bundle
+
+            valid_bundles = []
+            active_keys = set()
+            for raw_bundle in state.audio_observation_bundles:
+                try:
+                    bundle = AudioObservationBundle.model_validate(raw_bundle)
+                except Exception as bundle_err:
+                    state.execution_logs.append(f"[EntityExtractionAgent] Skipped invalid audio bundle: {bundle_err}")
+                    continue
+                if str(bundle.case_id) != str(state.case_id):
+                    state.execution_logs.append(
+                        f"[EntityExtractionAgent] Skipped cross-case audio bundle '{bundle.analysis_id}'."
+                    )
+                    continue
+                valid_bundles.append(bundle)
+                active_keys.add((str(bundle.evidence_id), str(bundle.analysis_id)))
+
+            # Drop stale mentions belonging to previously selected analyses
+            state.audio_entity_mentions = [
+                m for m in state.audio_entity_mentions
+                if isinstance(m, dict)
+                and (str(m.get("evidence_id")), str(m.get("audio_analysis_id"))) in active_keys
+            ]
+            existing_mids = {
+                str(m.get("mention_id"))
+                for m in state.audio_entity_mentions
+                if m.get("mention_id")
+            }
+            for bundle in valid_bundles:
+                mentions = extract_mentions_from_bundle(bundle, existing_mention_ids=existing_mids)
+                for m in mentions:
+                    state.audio_entity_mentions.append(m.model_dump())
+                    existing_mids.add(m.mention_id)
+                new_audio_mentions += len(mentions)
+        elif not _settings.AUDIO_INVESTIGATION_INTEGRATION_ENABLED:
+            state.audio_entity_mentions = []
+
         _record_agent_telemetry(
             state=state,
             agent_name="EntityExtractionAgent",
             start_time=start_t,
             start_iso=start_iso,
             input_summary=f"Analyzed {len(state.raw_findings)} raw findings for named indicators.",
-            output_summary=f"Identified and canonicalized {new_nodes} entities.",
-            records_count=new_nodes,
+            output_summary=(
+                f"Identified and canonicalized {new_nodes} entities"
+                + (f"; extracted {new_audio_mentions} unverified audio mentions." if new_audio_mentions else ".")
+            ),
+            records_count=new_nodes + new_audio_mentions,
             status="COMPLETED"
         )
     except Exception as e:
@@ -202,6 +261,38 @@ async def reconstruct_timeline_node(state: CaseState) -> CaseState:
     init_events = len(state.timeline_events) + len(state.undated_activity)
     try:
         state = await TimelineReconstructionAgent.reconstruct_timeline(state)
+        from app.core.config import settings as _settings
+        if _settings.AUDIO_INVESTIGATION_INTEGRATION_ENABLED and state.audio_observation_bundles:
+            from app.services.audio.observation_schema import AudioObservationBundle
+            from app.services.audio.timeline_projection import project_audio_timelines
+
+            valid_bundles = []
+            for raw_bundle in state.audio_observation_bundles:
+                try:
+                    b = AudioObservationBundle.model_validate(raw_bundle)
+                except Exception as bundle_err:
+                    state.execution_logs.append(f"[TimelineReconstructionAgent] Skipped invalid audio bundle: {bundle_err}")
+                    continue
+                if str(b.case_id) != str(state.case_id):
+                    state.execution_logs.append(
+                        f"[TimelineReconstructionAgent] Skipped cross-case audio bundle '{b.analysis_id}'."
+                    )
+                    continue
+                valid_bundles.append(b)
+
+            proj = project_audio_timelines(
+                valid_bundles,
+                case_id=state.case_id,
+                audio_entity_mentions=state.audio_entity_mentions,
+                # Metadata-only anchors are NOT trusted server-side; no absolute promotion in graph node yet.
+                trusted_recording_anchors=None,
+            )
+            state.audio_absolute_timeline_events = [e.model_dump() for e in proj.absolute_events]
+            state.audio_relative_timelines = [rt.model_dump() for rt in proj.relative_timelines]
+        else:
+            state.audio_absolute_timeline_events = []
+            state.audio_relative_timelines = []
+
         total_events = len(state.timeline_events) + len(state.undated_activity)
         new_events = total_events - init_events
         has_timeline_task = any(
@@ -246,6 +337,38 @@ async def correlate_findings_node(state: CaseState) -> CaseState:
     init_edges = len(state.knowledge_graph_edges)
     try:
         state = await CorrelationAgent.correlate(state)
+        from app.core.config import settings as _settings
+        if _settings.AUDIO_INVESTIGATION_INTEGRATION_ENABLED and state.audio_observation_bundles:
+            from app.services.audio.observation_schema import AudioObservationBundle
+            from app.services.audio.correlation_engine import correlate_audio_with_case_artifacts
+
+            valid_bundles = []
+            for raw_bundle in state.audio_observation_bundles:
+                try:
+                    b = AudioObservationBundle.model_validate(raw_bundle)
+                except Exception as bundle_err:
+                    state.execution_logs.append(f"[CorrelationAgent] Skipped invalid audio bundle: {bundle_err}")
+                    continue
+                if str(b.case_id) != str(state.case_id):
+                    state.execution_logs.append(
+                        f"[CorrelationAgent] Skipped cross-case audio bundle '{b.analysis_id}'."
+                    )
+                    continue
+                valid_bundles.append(b)
+
+            corr_res = correlate_audio_with_case_artifacts(
+                case_id=state.case_id,
+                bundles=valid_bundles,
+                audio_entity_mentions=state.audio_entity_mentions,
+                audio_absolute_timeline_events=state.audio_absolute_timeline_events,
+                existing_entities=state.knowledge_graph_nodes,
+                existing_timeline_events=state.timeline_events,
+                evidence_items=state.evidence_items,
+            )
+            state.audio_candidate_correlations = [c.model_dump() for c in corr_res.candidate_correlations]
+        else:
+            state.audio_candidate_correlations = []
+
         new_edges = len(state.knowledge_graph_edges) - init_edges
         _record_agent_telemetry(
             state=state,
@@ -402,6 +525,29 @@ async def generate_leads_node(state: CaseState) -> CaseState:
     init_leads = len(state.proposed_leads)
     try:
         state = await LeadGenerationAgent.generate_leads(state)
+        from app.core.config import settings as _settings
+        if _settings.AUDIO_INVESTIGATION_INTEGRATION_ENABLED and state.audio_candidate_correlations:
+            from app.services.audio.lead_generator import generate_audio_candidate_leads
+            from app.services.audio.observation_schema import AudioObservationBundle
+
+            active_keys = set()
+            for raw_b in state.audio_observation_bundles:
+                try:
+                    b = AudioObservationBundle.model_validate(raw_b)
+                    if str(b.case_id) == str(state.case_id):
+                        active_keys.add((str(b.evidence_id), str(b.analysis_id)))
+                except Exception:
+                    continue
+
+            lead_res = generate_audio_candidate_leads(
+                case_id=state.case_id,
+                candidate_correlations=state.audio_candidate_correlations,
+                active_analysis_keys=active_keys if active_keys else None,
+            )
+            state.audio_candidate_leads = [ld.model_dump() for ld in lead_res.candidate_leads]
+        else:
+            state.audio_candidate_leads = []
+
         new_leads = len(state.proposed_leads) - init_leads
         _record_agent_telemetry(
             state=state,
@@ -655,3 +801,32 @@ def build_investigation_graph():
     return compiled
 
 investigation_graph = build_investigation_graph()
+
+
+def build_multimodal_audio_subgraph():
+    """
+    M8C.7F — Dedicated non-destructive LangGraph subgraph for persisted audio
+    investigation. Reuses the exact validated node functions without invoking
+    planner, raw tool execution, canonical graph rebuild, or any LLM/ML model.
+    """
+    if not HAS_LANGGRAPH:
+        raise RuntimeError("LangGraph is required for multimodal audio subgraph orchestration.")
+
+    builder = StateGraph(CaseState)
+    builder.add_node("extract_entities", extract_entities_node)
+    builder.add_node("reconstruct_timeline", reconstruct_timeline_node)
+    builder.add_node("correlate_findings", correlate_findings_node)
+    builder.add_node("generate_leads", generate_leads_node)
+
+    builder.set_entry_point("extract_entities")
+    builder.add_edge("extract_entities", "reconstruct_timeline")
+    builder.add_edge("reconstruct_timeline", "correlate_findings")
+    builder.add_edge("correlate_findings", "generate_leads")
+    builder.add_edge("generate_leads", END)
+
+    compiled = builder.compile()
+    logger.info("Compiled non-destructive Multimodal Audio LangGraph Subgraph.")
+    return compiled
+
+
+multimodal_audio_subgraph = build_multimodal_audio_subgraph()

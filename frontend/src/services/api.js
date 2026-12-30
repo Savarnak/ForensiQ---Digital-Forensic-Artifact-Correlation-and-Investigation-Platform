@@ -497,3 +497,23 @@ export async function reviewAudioCorrelation(correlationId, status, reviewerNote
   });
   return parseJsonResponse(res, 'Failed to submit correlation review');
 }
+
+// --- M8C.7F Non-Destructive Multimodal Audio Investigation Helpers ---
+
+export async function fetchMultimodalAudioCapabilities({ signal } = {}) {
+  const res = await authFetch(
+    `${API_BASE}/orchestrator/multimodal-audio/capabilities`,
+    signal ? { signal } : {}
+  );
+  return parseJsonResponse(res, 'Failed to fetch multimodal audio capabilities');
+}
+
+export async function runMultimodalAudioInvestigation(caseId, selectedAudioAnalyses, { signal } = {}) {
+  const res = await authFetch(`${API_BASE}/orchestrator/multimodal-audio/${caseId}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ selected_audio_analyses: selectedAudioAnalyses }),
+    ...(signal ? { signal } : {}),
+  });
+  return parseJsonResponse(res, 'Multimodal audio investigation failed');
+}

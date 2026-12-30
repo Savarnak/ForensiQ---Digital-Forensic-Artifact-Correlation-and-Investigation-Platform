@@ -1,5 +1,6 @@
 ﻿from fastapi import APIRouter, Depends, HTTPException, status, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import delete
@@ -100,9 +101,50 @@ async def run_investigation(
     final_state_dict = await investigation_graph.ainvoke(state_input_dict)
 
     # 6. Persist Tasks into SQL DB (referencing run_id)
-    # Clear previous tasks & findings for case_id to prevent accumulation across re-runs
+    # Clear previous tasks for case_id to prevent accumulation across re-runs
     await db.execute(delete(InvestigationTask).filter(InvestigationTask.case_id == case_id))
-    await db.execute(delete(Finding).filter(Finding.case_id == case_id))
+
+    # Load existing leads BEFORE selectively refreshing findings so findings referenced
+    # by human-reviewed leads are strictly preserved.
+    existing_leads_res = await db.execute(select(Lead).filter(Lead.case_id == case_id))
+    existing_leads = existing_leads_res.scalars().all()
+    protected_finding_ids = set()
+    for ex in existing_leads:
+        st_ex = ex.status.value if hasattr(ex.status, "value") else str(ex.status)
+        if ex.reviewed_at is not None or st_ex != "PENDING_REVIEW":
+            for sf in (ex.supporting_findings or []):
+                if isinstance(sf, str) and sf:
+                    protected_finding_ids.add(sf)
+                elif isinstance(sf, dict) and sf.get("id"):
+                    protected_finding_ids.add(str(sf["id"]))
+
+    raw_findings = final_state_dict.get("raw_findings", [])
+    orchestrator_tool_names = {
+        str(f.get("tool_name") or "tool") for f in raw_findings if isinstance(f, dict)
+    }
+
+    # Selectively delete ONLY un-protected findings owned by this orchestrator run's tools.
+    # Preserves AUDIO_ANALYSIS findings, Case 004 supplemental intelligence, unrelated/historical
+    # findings, and any finding referenced by a human-reviewed lead.
+    existing_findings_res = await db.execute(select(Finding).filter(Finding.case_id == case_id))
+    for ef in existing_findings_res.scalars().all():
+        prov = ef.provenance if isinstance(ef.provenance, dict) else {}
+        is_audio = (
+            str(ef.finding_type or "").upper() == "AUDIO_ANALYSIS"
+            or str(ef.tool_name or "") == "AudioForensicsPipeline"
+        )
+        is_supplemental_or_protected = (
+            prov.get("protected") is True
+            or prov.get("supplemental") is True
+            or prov.get("source") == "M6B"
+            or bool(prov.get("ingestion_batch"))
+            or prov.get("origin") == "EXTERNAL_INGESTION"
+        )
+        is_reviewed_ref = str(ef.id) in protected_finding_ids
+        if is_audio or is_supplemental_or_protected or is_reviewed_ref:
+            continue
+        if str(ef.tool_name or "") in orchestrator_tool_names:
+            await db.delete(ef)
 
     tasks_data = final_state_dict.get("tasks", [])
     for t in tasks_data:
@@ -124,7 +166,6 @@ async def run_investigation(
         db.add(task_db)
 
     # 7. Persist Findings into SQL DB with Deterministic Deduplication
-    raw_findings = final_state_dict.get("raw_findings", [])
     seen_db_keys = set()
     deduped_raw_findings = []
 
@@ -154,8 +195,6 @@ async def run_investigation(
     proposed_leads = final_state_dict.get("proposed_leads", [])
     created_leads = []
 
-    existing_leads_res = await db.execute(select(Lead).filter(Lead.case_id == case_id))
-    existing_leads = existing_leads_res.scalars().all()
     reviewed_by_title = {}
     for ex in existing_leads:
         st_ex = ex.status.value if hasattr(ex.status, "value") else str(ex.status)
@@ -966,4 +1005,260 @@ async def stream_agent_telemetry(
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no"
         }
+    )
+
+
+# =========================================================================
+# M8C.7F — NON-DESTRUCTIVE AUTHENTICATED MULTIMODAL AUDIO INVESTIGATION API
+# =========================================================================
+
+MULTIMODAL_AUDIO_SCHEMA_VERSION = "multimodal_audio_investigation.v1"
+MAX_SELECTED_AUDIO_ANALYSES = 20
+
+
+class SelectedAudioAnalysisRef(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    evidence_id: str = Field(min_length=1, max_length=128)
+    analysis_id: str = Field(min_length=1, max_length=128)
+
+
+class MultimodalAudioInvestigationRequest(BaseModel):
+    """
+    Strict request contract for non-destructive persisted-audio investigation.
+    Rejects client-supplied observation bundles, anchors, or unknown extra fields.
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    selected_audio_analyses: List[SelectedAudioAnalysisRef] = Field(
+        min_length=1,
+        max_length=MAX_SELECTED_AUDIO_ANALYSES,
+    )
+
+    @model_validator(mode="after")
+    def _reject_duplicate_or_conflicting_selections(self) -> "MultimodalAudioInvestigationRequest":
+        seen_ev: Dict[str, str] = {}
+        for ref in self.selected_audio_analyses:
+            prev_an = seen_ev.get(ref.evidence_id)
+            if prev_an is not None:
+                if prev_an == ref.analysis_id:
+                    raise ValueError(
+                        f"Duplicate audio selection for evidence '{ref.evidence_id}' / analysis '{ref.analysis_id}'."
+                    )
+                raise ValueError(
+                    f"Conflicting audio analysis selections for evidence '{ref.evidence_id}'."
+                )
+            seen_ev[ref.evidence_id] = ref.analysis_id
+        return self
+
+
+class MultimodalAudioObservationSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    evidence_id: str
+    analysis_id: str
+    analysis_status: str
+    selection_policy: str
+    source_finding_id: Optional[str] = None
+    integrity_status: str
+    legacy_provenance: bool
+    is_complete: bool
+    observation_count: int
+    missing_modalities: List[str] = Field(default_factory=list)
+    excluded_items_count: int = 0
+    warnings: List[str] = Field(default_factory=list)
+
+
+class MultimodalAudioInvestigationResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: str = MULTIMODAL_AUDIO_SCHEMA_VERSION
+    case_id: str
+    case_number: str
+    status: str = "COMPLETED"
+    persistence_mode: str = "TRANSIENT_NON_PERSISTED"
+    transient: bool = True
+    feature_availability: Dict[str, bool] = Field(default_factory=dict)
+    selected_audio_analyses: List[SelectedAudioAnalysisRef] = Field(default_factory=list)
+    observation_summaries: List[MultimodalAudioObservationSummary] = Field(default_factory=list)
+    audio_entity_mentions: List[Dict[str, Any]] = Field(default_factory=list)
+    audio_absolute_timeline_events: List[Dict[str, Any]] = Field(default_factory=list)
+    audio_relative_timelines: List[Dict[str, Any]] = Field(default_factory=list)
+    audio_candidate_correlations: List[Dict[str, Any]] = Field(default_factory=list)
+    audio_candidate_leads: List[Dict[str, Any]] = Field(default_factory=list)
+    missing_modalities: List[str] = Field(default_factory=list)
+    warnings: List[str] = Field(default_factory=list)
+    limitations: List[str] = Field(default_factory=list)
+
+
+@router.get("/multimodal-audio/capabilities")
+async def get_multimodal_audio_capabilities(
+    current_user: User = Depends(get_current_user),
+):
+    """Authenticated feature-availability response for persisted audio investigation."""
+    from app.core.config import settings
+
+    return {
+        "schema_version": MULTIMODAL_AUDIO_SCHEMA_VERSION,
+        "audio_investigation_integration_enabled": bool(settings.AUDIO_INVESTIGATION_INTEGRATION_ENABLED),
+        "audio_subprocess_integration_enabled": bool(settings.AUDIO_SUBPROCESS_INTEGRATION_ENABLED),
+        "audio_allow_pretrained_fallback": bool(settings.AUDIO_ALLOW_PRETRAINED_FALLBACK),
+        "max_selected_analyses": MAX_SELECTED_AUDIO_ANALYSES,
+        "persistence_mode": "TRANSIENT_NON_PERSISTED",
+        "requires_audio_inference": False,
+    }
+
+
+@router.post(
+    "/multimodal-audio/{case_id}",
+    response_model=MultimodalAudioInvestigationResponse,
+)
+async def run_multimodal_audio_investigation(
+    case_id: str,
+    payload: MultimodalAudioInvestigationRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    M8C.7F — Non-destructive, authenticated multimodal audio investigation.
+
+    Loads explicitly selected persisted `AudioAnalysis` records via
+    `AudioObservationAdapter.load_and_project_analysis(...)` and executes the
+    non-destructive LangGraph subgraph (`extract_entities` -> `reconstruct_timeline`
+    -> `correlate_findings` -> `generate_leads`).
+
+    Guarantees:
+    - ZERO database writes, deletes, or commits.
+    - ZERO audio model loading or subprocess inference.
+    - ZERO external LLM calls.
+    - Returns transient candidate outputs clearly separated from canonical DB records.
+    """
+    from app.core.config import settings
+    from app.orchestrator.brain_graph import multimodal_audio_subgraph
+    from app.services.audio.observation_adapter import AudioObservationAdapter
+    from app.services.lead_service import LeadService
+
+    check_rate_limit(request, scope="orchestrator:multimodal_audio", max_requests=30, window_seconds=60)
+
+    if not settings.AUDIO_INVESTIGATION_INTEGRATION_ENABLED:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "Multimodal audio investigation integration is currently disabled "
+                "(AUDIO_INVESTIGATION_INTEGRATION_ENABLED=false)."
+            ),
+        )
+
+    case_obj = await AuthorizationService.get_authorized_case(
+        db=db,
+        case_id=case_id,
+        user=current_user,
+        require_investigator_ownership=False,
+    )
+
+    # Read-only load of explicitly selected persisted audio analyses
+    bundles = []
+    summaries: List[MultimodalAudioObservationSummary] = []
+    all_missing: List[str] = []
+    all_warnings: List[str] = []
+
+    for ref in payload.selected_audio_analyses:
+        bundle = await AudioObservationAdapter.load_and_project_analysis(
+            db=db,
+            case_id=case_id,
+            evidence_id=ref.evidence_id,
+            user=current_user,
+            analysis_id=ref.analysis_id,
+        )
+        bundles.append(bundle)
+        summaries.append(
+            MultimodalAudioObservationSummary(
+                evidence_id=bundle.evidence_id,
+                analysis_id=bundle.analysis_id,
+                analysis_status=bundle.analysis_status,
+                selection_policy=bundle.selection_policy,
+                source_finding_id=bundle.source_finding_id,
+                integrity_status=bundle.integrity_status,
+                legacy_provenance=bundle.legacy_provenance,
+                is_complete=bundle.is_complete,
+                observation_count=len(bundle.observations),
+                missing_modalities=list(bundle.missing_modalities),
+                excluded_items_count=len(bundle.excluded_items),
+                warnings=list(bundle.warnings),
+            )
+        )
+        all_missing.extend(bundle.missing_modalities)
+        all_warnings.extend(bundle.warnings)
+
+    # Read-only bounded load of existing case evidence metadata & canonical entities
+    ev_res = await db.execute(select(Evidence).filter(Evidence.case_id == case_id).limit(2000))
+    ev_rows = ev_res.scalars().all()
+    ev_list = [
+        {
+            "id": e.id,
+            "file_name": e.file_name,
+            "file_type": e.file_type,
+            "hash_sha256": e.hash_sha256,
+            # Do NOT expose internal local file paths or unrestricted storage URLs
+        }
+        for e in ev_rows
+    ]
+
+    ent_res = await db.execute(select(Entity).filter(Entity.case_id == case_id).limit(2000))
+    ent_rows = ent_res.scalars().all()
+    ent_nodes = [
+        {
+            "id": ent.id,
+            "entity_id": ent.id,
+            "entity_type": ent.entity_type,
+            "name": ent.name,
+            "identifier": ent.identifier,
+            "source_evidence_id": (ent.properties or {}).get("source_evidence_id")
+            if isinstance(ent.properties, dict)
+            else None,
+        }
+        for ent in ent_rows
+    ]
+
+    resolved_profile = LeadService.get_case_profile(case_obj, ev_list)
+    initial_state = CaseState(
+        case_id=case_obj.id,
+        case_number=case_obj.case_number,
+        case_profile=resolved_profile,
+        investigation_goal="Non-destructive multimodal audio investigation (persisted results only).",
+        evidence_items=ev_list,
+        knowledge_graph_nodes=ent_nodes,
+        audio_observation_bundles=[b.model_dump() for b in bundles],
+        max_iterations=1,
+    )
+
+    final_state = await multimodal_audio_subgraph.ainvoke(initial_state.model_dump())
+
+    return MultimodalAudioInvestigationResponse(
+        schema_version=MULTIMODAL_AUDIO_SCHEMA_VERSION,
+        case_id=case_obj.id,
+        case_number=case_obj.case_number,
+        status="COMPLETED",
+        persistence_mode="TRANSIENT_NON_PERSISTED",
+        transient=True,
+        feature_availability={
+            "audio_investigation_integration_enabled": bool(settings.AUDIO_INVESTIGATION_INTEGRATION_ENABLED),
+            "audio_subprocess_integration_enabled": bool(settings.AUDIO_SUBPROCESS_INTEGRATION_ENABLED),
+            "audio_allow_pretrained_fallback": bool(settings.AUDIO_ALLOW_PRETRAINED_FALLBACK),
+        },
+        selected_audio_analyses=list(payload.selected_audio_analyses),
+        observation_summaries=summaries,
+        audio_entity_mentions=list(final_state.get("audio_entity_mentions") or []),
+        audio_absolute_timeline_events=list(final_state.get("audio_absolute_timeline_events") or []),
+        audio_relative_timelines=list(final_state.get("audio_relative_timelines") or []),
+        audio_candidate_correlations=list(final_state.get("audio_candidate_correlations") or []),
+        audio_candidate_leads=list(final_state.get("audio_candidate_leads") or []),
+        missing_modalities=sorted(set(all_missing)),
+        warnings=list(dict.fromkeys(all_warnings)),
+        limitations=[
+            "Outputs are transient and not persisted to canonical entities, relationships, findings, or leads.",
+            "Refreshing the page clears transient multimodal investigation outputs until re-executed.",
+            "All audio-derived observations, correlations, and candidate leads require independent human verification.",
+        ],
     )

@@ -16,6 +16,7 @@ import AudioTimeline from './audio/AudioTimeline';
 import TranscriptViewer from './audio/TranscriptViewer';
 import EventResultsPanel from './audio/EventResultsPanel';
 import AudioCorrelationPanel from './audio/AudioCorrelationPanel';
+import MultimodalAudioPanel from './audio/MultimodalAudioPanel';
 import {
   SUPPORTED_LANGUAGE_OPTIONS,
   adaptAstResults,
@@ -672,6 +673,7 @@ export default function AudioForensicsView({ activeCase }) {
                   ['transcript', 'Transcript & Speakers'],
                   ['events', 'Events & Signal Diagnostics'],
                   ['correlations', `Correlations (${correlations.length})`],
+                  ['multimodal', 'Multimodal Investigation'],
                   ['models', 'Model & Execution Info'],
                 ].map(([id, label]) => (
                   <button
@@ -704,6 +706,16 @@ export default function AudioForensicsView({ activeCase }) {
                   events={analysis?.audio_events || []}
                   signalMetrics={analysis?.signal_metrics || {}}
                   eventStatus={analysis?.event_status}
+                  onSeek={handleSeek}
+                />
+              )}
+
+              {subTab === 'multimodal' && (
+                <MultimodalAudioPanel
+                  caseId={activeCase?.id}
+                  evidenceId={selectedId}
+                  analysisId={analysis?.id}
+                  analysisStatus={analysis?.status}
                   onSeek={handleSeek}
                 />
               )}

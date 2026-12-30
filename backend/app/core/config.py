@@ -109,6 +109,7 @@ class Settings(BaseSettings):
     AUDIO_DIARIZATION_RUNTIME_PYTHON: str = str(PROJECT_ROOT / "backend" / "venv-diarization-v4" / "Scripts" / "python.exe")
     AUDIO_ALLOW_PRETRAINED_FALLBACK: bool = False
     AUDIO_SUBPROCESS_INTEGRATION_ENABLED: bool = False
+    AUDIO_INVESTIGATION_INTEGRATION_ENABLED: bool = False
     AUDIO_MEMORY_RECOVERY_TIMEOUT_SEC: float = Field(default=10.0, ge=0.0, le=60.0)
     AUDIO_MEMORY_POLL_INTERVAL_SEC: float = Field(default=0.5, gt=0.0, le=5.0)
     AUDIO_ASR_BACKEND: str = "auto"  # local_checkpoint | huggingface | auto | disabled
