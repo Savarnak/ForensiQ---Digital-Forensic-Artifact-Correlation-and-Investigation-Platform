@@ -71,6 +71,15 @@ jobs:
           echo "### Installed Packages (pip freeze count)" >> "$GITHUB_STEP_SUMMARY"
           echo "Total packages: $(pip freeze | wc -l)" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Generate ephemeral CI JWT secret and temp storage paths
+        run: |
+          JWT_SECRET="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          echo "::add-mask::$JWT_SECRET"
+          echo "JWT_SECRET_KEY=$JWT_SECRET" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/forensiq_evidence" "$RUNNER_TEMP/forensiq_cache"
+          echo "EVIDENCE_STORAGE_PATH=$RUNNER_TEMP/forensiq_evidence" >> "$GITHUB_ENV"
+          echo "EVIDENCE_CACHE_PATH=$RUNNER_TEMP/forensiq_cache" >> "$GITHUB_ENV"
+
       - name: Verify single Alembic head and run disposable PostgreSQL migrations
         working-directory: backend
         run: |
@@ -89,12 +98,6 @@ jobs:
         working-directory: backend
         run: |
           set -euo pipefail
-          export EVIDENCE_STORAGE_PATH="$RUNNER_TEMP/forensiq_evidence"
-          export EVIDENCE_CACHE_PATH="$RUNNER_TEMP/forensiq_cache"
-          mkdir -p "$EVIDENCE_STORAGE_PATH" "$EVIDENCE_CACHE_PATH"
-          # Ephemeral secret generated in-memory only (never printed)
-          export JWT_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
-
           python - <<'PY'
           import asyncio
           import hashlib
