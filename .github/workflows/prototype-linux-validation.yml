@@ -213,7 +213,7 @@ jobs:
                   u1_pw = "SynthCiPass!2026"
                   reg1 = client.post("/api/auth/register", json={
                       "username": "ci_investigator_1",
-                      "email": "ci_inv1@example.invalid",
+                      "email": "ci_inv1@example.com",
                       "password": u1_pw,
                   })
                   assert reg1.status_code == 201, reg1.text
@@ -226,7 +226,7 @@ jobs:
 
                   reg2 = client.post("/api/auth/register", json={
                       "username": "ci_investigator_2",
-                      "email": "ci_inv2@example.invalid",
+                      "email": "ci_inv2@example.com",
                       "password": u1_pw,
                   })
                   assert reg2.status_code == 201, reg2.text
@@ -278,7 +278,11 @@ jobs:
                   assert client.get(f"/api/cases/{case_id}/entities", headers=headers1).status_code == 200
                   assert client.get(f"/api/cases/{case_id}/relationships", headers=headers1).status_code == 200
 
-                  # 7. Disabled inference flags verification
+                  # 7. Seed stored audio analysis (no inference) and verify disabled multimodal flag + retrieval
+                  audio_ev_id, analysis_id = asyncio.run(
+                      seed_stored_audio_analysis(case_id, os.environ["EVIDENCE_STORAGE_PATH"])
+                  )
+
                   caps = client.get("/api/orchestrator/multimodal-audio/capabilities", headers=headers1)
                   assert caps.status_code == 200, caps.text
                   c_data = caps.json()
@@ -286,23 +290,28 @@ jobs:
                   assert c_data["audio_investigation_integration_enabled"] is False
                   assert c_data["audio_allow_pretrained_fallback"] is False
 
-                  disabled_run = client.post(f"/api/orchestrator/multimodal-audio/{case_id}", headers=headers1, json={})
-                  assert disabled_run.status_code in (400, 403, 409, 503), f"Expected disabled status, got {disabled_run.status_code}"
+                  disabled_run = client.post(
+                      f"/api/orchestrator/multimodal-audio/{case_id}",
+                      headers=headers1,
+                      json={
+                          "selected_audio_analyses": [
+                              {"evidence_id": audio_ev_id, "analysis_id": analysis_id}
+                          ]
+                      },
+                  )
+                  assert disabled_run.status_code == 503, f"Expected 503 disabled status, got {disabled_run.status_code}: {disabled_run.text}"
 
                   ms = client.get("/api/audio/models/status", headers=headers1)
                   assert ms.status_code == 200
 
                   # 8. Stored audio analysis retrieval without running inference
-                  audio_ev_id, analysis_id = asyncio.run(
-                      seed_stored_audio_analysis(case_id, os.environ["EVIDENCE_STORAGE_PATH"])
-                  )
                   hist = client.get(f"/api/audio/{audio_ev_id}/analyses", headers=headers1)
                   assert hist.status_code == 200, hist.text
                   assert hist.json()["total"] == 1
 
                   detail = client.get(f"/api/audio/analyses/{analysis_id}", headers=headers1)
                   assert detail.status_code == 200, detail.text
-                  assert detail.json()["status"] == "COMPLETED"
+                  assert detail.json()["analysis"]["status"] == "COMPLETED"
 
                   res_audio = client.get(f"/api/audio/{audio_ev_id}/results", headers=headers1)
                   assert res_audio.status_code == 200, res_audio.text
