@@ -76,6 +76,26 @@ class Settings(BaseSettings):
     DATABASE_URL: Optional[str] = None
     USE_POSTGRES: bool = False
     ALLOW_SQLITE_IN_PRODUCTION: bool = False
+
+    # PostgreSQL Pool, Timeout & Connectivity Resilience (D8.1B)
+    DB_POOL_SIZE: int = Field(default=2, ge=1, le=20)
+    DB_MAX_OVERFLOW: int = Field(default=3, ge=0, le=20)
+    DB_POOL_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0.0, le=120.0)
+    DB_POOL_RECYCLE_SECONDS: int = Field(default=300, ge=30, le=3600)
+    # asyncpg 0.32.0 defaults: timeout=60, command_timeout=None, statement_cache_size=100
+    DB_CONNECT_TIMEOUT_SECONDS: float = Field(default=60.0, gt=0.0, le=180.0)
+    DB_COMMAND_TIMEOUT_SECONDS: float = Field(default=60.0, gt=0.0, le=300.0)
+    # None = auto (0 for PgBouncer/Neon '-pooler' hosts, asyncpg default otherwise)
+    DB_STATEMENT_CACHE_SIZE: Optional[int] = Field(default=None, ge=0, le=1000)
+    DB_CONNECT_MAX_RETRIES: int = Field(default=3, ge=1, le=10)
+    DB_CONNECT_RETRY_BASE_DELAY_SECONDS: float = Field(default=1.0, ge=0.0, le=30.0)
+    DB_CONNECT_RETRY_MAX_BACKOFF_SECONDS: float = Field(default=8.0, ge=0.0, le=60.0)
+    # >= DB_CONNECT_TIMEOUT_SECONDS so single default runtime attempts are not prematurely clipped
+    DB_CONNECT_RETRY_BUDGET_SECONDS: float = Field(default=60.0, gt=0.0, le=180.0)
+    # Startup-specific bounded probe budget for Neon serverless cold starts on Render
+    DB_STARTUP_ATTEMPT_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0, le=60.0)
+    DB_STARTUP_RETRY_BUDGET_SECONDS: float = Field(default=45.0, gt=0.0, le=180.0)
+    DB_HEALTH_CACHE_TTL_SECONDS: float = Field(default=15.0, ge=0.0, le=120.0)
     
     # Neo4j Settings
     NEO4J_URI: str = "bolt://localhost:7687"

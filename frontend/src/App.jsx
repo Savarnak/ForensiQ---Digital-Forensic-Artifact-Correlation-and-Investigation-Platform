@@ -21,6 +21,7 @@ import ExecutionLogsModal from './components/ExecutionLogsModal';
 
 import {
   fetchHealth,
+  getApiBaseUrl,
   fetchCases,
   fetchAllEvidence,
   fetchAnomalies,
@@ -31,6 +32,10 @@ import {
   activateBenchmarkCase003,
   activateBenchmarkCase004
 } from './services/api';
+import {
+  AVAILABILITY_STATES,
+  checkServerAvailabilityWithRetry,
+} from './utils/serverAvailability';
 
 const VALID_WORKSTATION_TABS = [
   'overview',
@@ -52,6 +57,8 @@ export default function App() {
   const isAdmin = currentUser?.role === 'ADMIN';
 
   const [systemStatus, setSystemStatus] = useState(null);
+  const [availabilityState, setAvailabilityState] = useState(null);
+  const availabilityAbortRef = React.useRef(null);
   const [cases, setCases] = useState([]);
   const [activeCase, setActiveCase] = useState(null);
   const activeCaseIdRef = React.useRef(null);
@@ -149,6 +156,37 @@ export default function App() {
     loadCaseData(activeCase.id);
   }, [activeCase?.id]);
 
+  const runAvailabilityCheck = () => {
+    if (availabilityAbortRef.current) {
+      availabilityAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    availabilityAbortRef.current = controller;
+    setAvailabilityState(AVAILABILITY_STATES.CHECKING);
+    checkServerAvailabilityWithRetry({
+      baseUrl: getApiBaseUrl(),
+      signal: controller.signal,
+      onStateChange: (nextState) => {
+        if (!controller.signal.aborted) {
+          setAvailabilityState(nextState);
+          if (nextState === AVAILABILITY_STATES.READY) {
+            setSystemStatus({ status: 'ready' });
+          } else {
+            setSystemStatus({ status: 'degraded' });
+          }
+        }
+      },
+    }).finally(() => {
+      if (availabilityAbortRef.current === controller) {
+        availabilityAbortRef.current = null;
+      }
+    });
+  };
+
+  useEffect(() => () => {
+    availabilityAbortRef.current?.abort();
+  }, []);
+
   const loadInitialData = async (userOverride = currentUser) => {
     try {
       const [health, casesList] = await Promise.all([
@@ -156,6 +194,11 @@ export default function App() {
         fetchCases().catch(() => [])
       ]);
       setSystemStatus(health);
+      if (health?.status === 'ready' || health?.status === 'healthy' || health?.status === 'ok') {
+        setAvailabilityState(AVAILABILITY_STATES.READY);
+      } else {
+        runAvailabilityCheck();
+      }
       setCases(casesList);
 
       const initialCase = resolveInitialCase(casesList, userOverride);
@@ -330,6 +373,8 @@ export default function App() {
       {/* 1. TOP HEADER SHELL */}
       <Header
         systemStatus={systemStatus}
+        availabilityState={availabilityState}
+        onRetryAvailability={runAvailabilityCheck}
         activeCase={activeCase}
         evidenceCount={evidenceTotal || evidenceList.length}
         isTechnicalView={isTechnicalView}

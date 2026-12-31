@@ -199,7 +199,18 @@ jobs:
               idle_mem = read_proc_mem_mb(proc.pid)
 
               with httpx.Client(base_url=base, timeout=15.0) as client:
-                  # 1. Health endpoint
+                  # 1. Health, liveness, and readiness endpoints
+                  live = client.get("/api/health/live")
+                  assert live.status_code == 200
+                  assert live.json()["status"] == "alive"
+
+                  ready_ep = client.get("/api/health/ready")
+                  assert ready_ep.status_code == 200, ready_ep.text
+                  r_data = ready_ep.json()
+                  assert r_data["status"] == "ready"
+                  assert r_data["schema_verified"] is True
+                  assert r_data["database"]["type"] == "postgresql"
+
                   h = client.get("/api/health")
                   assert h.status_code == 200
                   h_data = h.json()

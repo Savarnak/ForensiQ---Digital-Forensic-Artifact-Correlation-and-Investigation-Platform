@@ -48,6 +48,11 @@ export function mapAuthError(err, { mode = 'login', sessionExpired = false } = {
   const msg = String(err?.message || '').trim();
   const low = msg.toLowerCase();
 
+  // Request timeout (distinct from browser offline error)
+  if (err?.name === 'AbortError' || err?.name === 'TimeoutError' || low.includes('timed out')) {
+    return 'The server did not respond in time. It may be waking up or busy — please try again shortly.';
+  }
+
   // Network / fetch failure (no HTTP status returned)
   if (
     err?.name === 'TypeError' ||
@@ -55,7 +60,7 @@ export function mapAuthError(err, { mode = 'login', sessionExpired = false } = {
     low.includes('networkerror') ||
     low.includes('network request failed')
   ) {
-    return 'Unable to connect to the server. Check your internet connection and try again.';
+    return 'Unable to connect to the server. It may be temporarily unavailable or starting up — please try again shortly.';
   }
 
   const statusMatch = msg.match(/\((\d{3})\)/);
@@ -73,8 +78,11 @@ export function mapAuthError(err, { mode = 'login', sessionExpired = false } = {
   if (status === 429) {
     return 'Too many attempts. Please wait a moment and try again.';
   }
-  if (status === 502 || status === 503 || status === 504) {
-    return 'The authentication service is temporarily unavailable. Please try again later.';
+  if (status === 502 || status === 504) {
+    return 'The server or gateway is temporarily unavailable. It may be waking up — please retry shortly.';
+  }
+  if (status === 503) {
+    return 'The server or database is temporarily unavailable. Please wait a moment and try again.';
   }
   if (status === 400 && mode === 'register') {
     if (low.includes('username already exists')) {

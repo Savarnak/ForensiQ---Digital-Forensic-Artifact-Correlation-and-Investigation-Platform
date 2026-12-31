@@ -133,6 +133,20 @@ export async function fetchHealth() {
   return parseJsonResponse(res, 'Backend server unavailable');
 }
 
+export async function fetchHealthLive(signal) {
+  const res = await authFetch(`${API_BASE}/health/live`, { signal });
+  return parseJsonResponse(res, 'Backend process unavailable');
+}
+
+export async function fetchHealthReady(signal) {
+  const res = await authFetch(`${API_BASE}/health/ready`, { signal });
+  return parseJsonResponse(res, 'Backend database not ready');
+}
+
+export function getApiBaseUrl() {
+  return API_BASE;
+}
+
 export async function fetchCases() {
   const res = await authFetch(`${API_BASE}/cases`);
   return parseJsonResponse(res, 'Failed to fetch cases');

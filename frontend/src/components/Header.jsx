@@ -14,17 +14,48 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { formatCaseDisplayLabel } from '../utils/investigationExplainer';
 
+import { AVAILABILITY_LABELS } from '../utils/serverAvailability';
+
 export default function Header({
   systemStatus,
+  availabilityState = null,
+  onRetryAvailability = null,
   activeCase,
   evidenceCount = 0,
   isTechnicalView = false,
   onToggleTechnicalView
 }) {
   const isHealthy =
-    systemStatus?.status === 'ready' ||
-    systemStatus?.status === 'healthy' ||
-    systemStatus?.status === 'ok';
+    availabilityState === 'READY' ||
+    (!availabilityState && (
+      systemStatus?.status === 'ready' ||
+      systemStatus?.status === 'healthy' ||
+      systemStatus?.status === 'ok'
+    ));
+  const showRetry =
+    Boolean(onRetryAvailability) &&
+    ['UNAVAILABLE', 'DB_UNAVAILABLE', 'RATE_LIMITED'].includes(availabilityState);
+  const statusLabel = availabilityState
+    ? (availabilityState === 'READY'
+      ? 'READY'
+      : availabilityState === 'WAKING'
+        ? 'WAKING'
+        : availabilityState === 'DB_UNAVAILABLE'
+          ? 'DB WAIT'
+          : availabilityState === 'RATE_LIMITED'
+            ? 'LIMITED'
+            : availabilityState === 'CHECKING'
+              ? 'CHECK'
+              : 'OFFLINE')
+    : (isHealthy ? 'READY' : 'DEGRADED');
+  const statusTitle = availabilityState
+    ? `Server Status: ${AVAILABILITY_LABELS[availabilityState] || availabilityState}`
+    : `System Status: ${isHealthy ? 'Operational' : 'Degraded'}`;
+  const statusColor = isHealthy
+    ? 'text-emerald-400'
+    : (availabilityState === 'WAKING' || availabilityState === 'CHECKING' || availabilityState === 'DB_UNAVAILABLE' || availabilityState === 'RATE_LIMITED')
+      ? 'text-amber-400'
+      : 'text-rose-400';
   const { currentUser, logout } = useAuth();
 
   return (
@@ -127,13 +158,24 @@ export default function Header({
         {/* System Health Status Indicator */}
         <div
           className="flex items-center space-x-1.5 bg-slate-900 border border-slate-800/90 px-2 py-1 rounded-md text-[11px] font-mono"
-          title={`System Status: ${isHealthy ? 'Operational' : 'Degraded'}`}
+          title={statusTitle}
+          aria-live="polite"
         >
-          <Activity className={`w-3 h-3 shrink-0 ${isHealthy ? 'text-emerald-400' : 'text-rose-400'}`} />
+          <Activity className={`w-3 h-3 shrink-0 ${statusColor}`} />
           <span className="text-slate-400 text-[10px]">SYS:</span>
-          <span className={`font-semibold text-[10px] ${isHealthy ? 'text-emerald-400' : 'text-rose-400'}`}>
-            {isHealthy ? 'READY' : 'DEGRADED'}
+          <span className={`font-semibold text-[10px] ${statusColor}`}>
+            {statusLabel}
           </span>
+          {showRetry && (
+            <button
+              type="button"
+              onClick={onRetryAvailability}
+              className="ml-1 px-1.5 py-0.2 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[9px] font-mono transition-colors"
+              title="Retry server availability check"
+            >
+              RETRY
+            </button>
+          )}
         </div>
 
         {/* User Identity & Role Pill */}
