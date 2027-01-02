@@ -36,6 +36,7 @@ from typing import Any, Dict, Optional
 from fastapi import UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import Headers
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 BACKEND_DIR = SCRIPT_DIR.parent
@@ -44,7 +45,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.core.config import settings
-from app.core.database import AsyncSessionLocal, Base, engine
+from app.core.database import AsyncSessionLocal, Base, engine, verify_required_schema
 from app.models.audio_evidence import AudioAnalysis
 from app.models.case import Case, CaseStatus
 from app.models.entity import Entity
@@ -158,6 +159,8 @@ async def _get_or_upload_evidence(
     file_type: str,
     sha_upper: str,
     metadata: Dict[str, Any],
+    content_type: str = "application/octet-stream",
+    created_objects: Optional[list[Dict[str, str]]] = None,
 ) -> tuple[Evidence, bool]:
     existing = (
         await db.execute(
@@ -176,8 +179,19 @@ async def _get_or_upload_evidence(
             )
         return existing, False
 
-    upload = UploadFile(file=io.BytesIO(file_bytes), filename=file_name)
+    upload = UploadFile(
+        file=io.BytesIO(file_bytes),
+        filename=file_name,
+        headers=Headers({"content-type": content_type}),
+    )
     ev = await EvidenceService.upload_evidence(db, case.id, file_type, upload)
+    if created_objects is not None:
+        created_objects.append({
+            "evidence_id": ev.id,
+            "file_name": ev.file_name,
+            "storage_key_or_path": str(ev.file_path or ""),
+            "storage_backend": settings.EVIDENCE_STORAGE_BACKEND,
+        })
     merged_meta = dict(ev.extracted_metadata or {})
     merged_meta.update(metadata)
     ev.extracted_metadata = merged_meta
@@ -191,6 +205,7 @@ async def _import_genuine_tamil(
     wav_path: Path,
     report_path: Path,
     apply: bool,
+    created_objects: Optional[list[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
     bundle = _load_and_verify_genuine_bundle(wav_path, report_path)
     report = bundle["report"]
@@ -236,6 +251,8 @@ async def _import_genuine_tamil(
         file_bytes=wav_path.read_bytes(),
         file_type="AUDIO",
         sha_upper=bundle["audio_sha256"],
+        content_type="audio/wav",
+        created_objects=created_objects,
         metadata={
             "result_origin": "PREVIOUSLY_GENERATED_OFFLINE_ANALYSIS",
             "is_synthetic": False,
@@ -364,6 +381,7 @@ async def _import_synthetic_demo_b(
     owner: User,
     synth_wav_path: Path,
     apply: bool,
+    created_objects: Optional[list[Dict[str, str]]] = None,
 ) -> Dict[str, Any]:
     if not synth_wav_path.is_file():
         raise FileNotFoundError(f"Missing synthetic placeholder audio file: {synth_wav_path}")
@@ -405,6 +423,8 @@ async def _import_synthetic_demo_b(
         file_bytes=chat_bytes,
         file_type="DOCUMENT",
         sha_upper=chat_sha,
+        content_type="text/plain",
+        created_objects=created_objects,
         metadata={"is_synthetic": True, "result_origin": "SYNTHETIC_FIXTURE_NOT_MODEL_OUTPUT"},
     )
     audio_ev, audio_created = await _get_or_upload_evidence(
@@ -414,6 +434,8 @@ async def _import_synthetic_demo_b(
         file_bytes=wav_bytes,
         file_type="AUDIO",
         sha_upper=wav_sha,
+        content_type="audio/wav",
+        created_objects=created_objects,
         metadata={
             "is_synthetic": True,
             "result_origin": "SYNTHETIC_FIXTURE_NOT_MODEL_OUTPUT",
@@ -568,6 +590,11 @@ async def _import_synthetic_demo_b(
 
 
 async def run_import(args: argparse.Namespace) -> Dict[str, Any]:
+    if not args.include_genuine and not args.include_synthetic:
+        raise ValueError(
+            "Explicit demonstration selection required: specify --include-synthetic and/or --include-genuine."
+        )
+
     is_sqlite = settings.get_database_url().startswith("sqlite")
     if args.apply and args.include_genuine and not is_sqlite and not args.confirm_media_rights:
         raise RuntimeError(
@@ -575,9 +602,13 @@ async def run_import(args: argparse.Namespace) -> Dict[str, Any]:
             "Re-run with --confirm-media-rights only after approving redistribution rights."
         )
 
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    if is_sqlite:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+    else:
+        await verify_required_schema(engine)
 
+    created_objects: list[Dict[str, str]] = []
     async with AsyncSessionLocal() as db:
         owner = (
             await db.execute(select(User).filter(User.username == args.owner_username))
@@ -593,35 +624,59 @@ async def run_import(args: argparse.Namespace) -> Dict[str, Any]:
             "owner_username": owner.username,
             "storage_backend": settings.EVIDENCE_STORAGE_BACKEND,
             "results": {},
+            "orphaned_objects_if_failed": [],
         }
 
-        if args.include_genuine:
-            summary["results"]["genuine_tamil"] = await _import_genuine_tamil(
-                db=db,
-                owner=owner,
-                wav_path=Path(args.tamil_wav),
-                report_path=Path(args.tamil_report),
-                apply=bool(args.apply),
-            )
+        try:
+            if args.include_genuine:
+                summary["results"]["genuine_tamil"] = await _import_genuine_tamil(
+                    db=db,
+                    owner=owner,
+                    wav_path=Path(args.tamil_wav),
+                    report_path=Path(args.tamil_report),
+                    apply=bool(args.apply),
+                    created_objects=created_objects,
+                )
 
-        if args.include_synthetic:
-            summary["results"]["synthetic_demo_b"] = await _import_synthetic_demo_b(
-                db=db,
-                owner=owner,
-                synth_wav_path=Path(args.synthetic_wav),
-                apply=bool(args.apply),
-            )
+            if args.include_synthetic:
+                summary["results"]["synthetic_demo_b"] = await _import_synthetic_demo_b(
+                    db=db,
+                    owner=owner,
+                    synth_wav_path=Path(args.synthetic_wav),
+                    apply=bool(args.apply),
+                    created_objects=created_objects,
+                )
 
-        if args.apply:
-            await db.commit()
-        else:
-            await db.rollback()
-        return summary
+            if args.apply:
+                await db.commit()
+            else:
+                await db.rollback()
+            return summary
+        except Exception as exc:
+            try:
+                await db.rollback()
+            except Exception:
+                pass
+            if created_objects:
+                # Never auto-delete on uncertain DB commit outcome or broad prefix:
+                # explicitly report newly created object IDs/keys for operator review.
+                print(
+                    json.dumps(
+                        {
+                            "status": "FAILED_WITH_POTENTIAL_ORPHANS",
+                            "error_type": type(exc).__name__,
+                            "created_objects_preserved_for_review": created_objects,
+                        },
+                        indent=2,
+                    ),
+                    file=sys.stderr,
+                )
+            raise
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Idempotent ForensiQ prototype audio demo importer (dry-run by default).")
-    parser.add_argument("--owner-username", required=True, help="Existing active INVESTAGATOR/ADMIN username owning the demo cases.")
+    parser.add_argument("--owner-username", required=True, help="Existing active INVESTIGATOR/ADMIN username owning the demo cases.")
     parser.add_argument("--apply", action="store_true", help="Persist records (default: dry-run only).")
     parser.add_argument("--include-genuine", action="store_true", help="Include genuine Tamil sample + recorded report.")
     parser.add_argument("--include-synthetic", action="store_true", help="Include synthetic Demo B cross-modal case.")
@@ -632,8 +687,7 @@ def main() -> int:
     args = parser.parse_args()
 
     if not args.include_genuine and not args.include_synthetic:
-        args.include_genuine = True
-        args.include_synthetic = True
+        parser.error("Explicitly specify --include-synthetic and/or --include-genuine (never auto-selects genuine audio).")
 
     result = asyncio.run(run_import(args))
     print(json.dumps(result, indent=2, ensure_ascii=False))
